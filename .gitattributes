@@ -1,2 +1,7 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Checksums of these are in manifest.json.
+assets/magic-guard/*.txt -text
+# These run on Linux.
+*.sh text eol=lf
+linux/deb/* text eol=lf

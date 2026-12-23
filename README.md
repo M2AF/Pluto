@@ -7,8 +7,24 @@ Magic Guard and the window buttons.
 The shell is Rust. On Windows it is Win32, and pages render in Microsoft Edge
 WebView2; see [Linux](#linux) for the other half.
 
+## Install (Windows)
+
+Download `Pluto.exe` from the
+[releases page](https://github.com/M2AF/Pluto/releases) and run it; there is no
+installer. It needs the
+[Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/),
+which Windows 11 already has. The file is not signed, so Windows may warn before
+the first start.
+
+Good to know: text typed into the address island that is not an address is sent to
+ChainLens search (`chainlensnft.info`). Any other engine can be set; see
+[Layout](#layout).
+
+## Build
+
 ```powershell
 cargo build --release      # target\release\pluto.exe, one self-contained file
+pwsh tools/release.ps1     # the same for publishing, with the licences beside it
 cargo test                 # unit tests
 npm install                # once, for the end-to-end test
 cargo build; npm run e2e   # drives the real app
@@ -96,11 +112,15 @@ requires the user to confirm. Click it again after moving the file.
 
 ## Magic Guard
 
-Same `adblock` engine version, filter lists (`assets/magic-guard`, compiled
-in), request policy, exact-host exceptions and counters as the wallet's
-`src/main/magic-guard.ts`, plus its phishing blocklist. The lists are a copy
-of the wallet's `resources/magic-guard`: copy newer ones over and rebuild, but keep
-the rules in `magicmoney-unbreak.txt`, which has one of Pluto's own. Differences forced by WebView2:
+Blocks ads and trackers with Brave's `adblock` engine and the EasyList and
+EasyPrivacy lists, and warns about known phishing sites. It can be switched off
+everywhere or for one exact host. It began in the
+[Magic Money wallet](https://github.com/M2AF/Magic-Money-Wallet).
+
+The lists in `assets/magic-guard` are compiled in and only change with a new
+version of Pluto. To update them, download both from the addresses in
+`manifest.json`, correct that file and rebuild. Exceptions for sites the lists
+break go in `magicmoney-unbreak.txt`. Limits of WebView2:
 
 - a blocked request is answered with an empty 403 instead of being cancelled
 - WebSocket connections are not reported, so they are not filtered
@@ -162,3 +182,9 @@ linux/dev.sh python3 linux/test/e2e.py                     # after a debug build
 | `linux/app/src/chrome.rs`, `style.css`, `icon.rs` | island widgets and look |
 | `linux/app/src/app.rs` | tabs, behaviour, WebKit events |
 | `linux/deb/` | desktop entry and the AppArmor rule WebKit's sandbox needs |
+
+## Licence
+
+Pluto is under the [MIT licence](LICENSE). It includes work under other licences,
+the filter lists among them: see [NOTICES](assets/NOTICES.md) and
+[THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES.txt).
