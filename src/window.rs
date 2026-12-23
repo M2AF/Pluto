@@ -32,8 +32,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{
-    App, Tab, TIMER_CLIPBOARD, TIMER_GUARD, TIMER_SLEEP, WM_COMMANDS, WM_EXTENSIONS, WM_STATE,
-    WM_VERIFIED,
+    App, Tab, TIMER_CLIPBOARD, TIMER_DOWNLOADS, TIMER_GUARD, TIMER_SLEEP, TIMER_UPDATE,
+    WM_COMMANDS, WM_EXTENSIONS, WM_STATE, WM_UPDATE, WM_VERIFIED,
 };
 use crate::glass::Glass;
 use crate::store::Store;
@@ -626,6 +626,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 app.extension_work();
                 return LRESULT(0);
             }
+            WM_UPDATE => {
+                app.send_update();
+                return LRESULT(0);
+            }
             WM_VERIFIED => {
                 app.verified();
                 return LRESULT(0);
@@ -637,6 +641,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             WM_TIMER if wp.0 == TIMER_GUARD => {
                 let _ = KillTimer(Some(hwnd), TIMER_GUARD);
                 app.push_state();
+                return LRESULT(0);
+            }
+            WM_TIMER if wp.0 == TIMER_DOWNLOADS => {
+                app.send_downloads();
+                return LRESULT(0);
+            }
+            WM_TIMER if wp.0 == TIMER_UPDATE => {
+                app.update_timer();
                 return LRESULT(0);
             }
             WM_TIMER if wp.0 == TIMER_SLEEP => {

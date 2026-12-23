@@ -79,8 +79,11 @@ try {
   await open('/frame')
   const frame = await page('/frame')
   const at = await until('frame placed', () => frame.run(`(() => { const r = document.querySelector('iframe').getBoundingClientRect(); return { x: r.x + 40, y: r.y + 40 } })()`))
-  for (const type of ['mousePressed', 'mouseReleased']) await frame.call('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })
-  await until('frame in use', () => frame.run(`document.activeElement.tagName === 'IFRAME'`))
+  // A click before the frame can take one is lost.
+  await until('frame in use', async () => {
+    for (const type of ['mousePressed', 'mouseReleased']) await frame.call('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 })
+    return frame.run(`document.activeElement.tagName === 'IFRAME'`)
+  })
   frame.close()
   await open('/front')
 

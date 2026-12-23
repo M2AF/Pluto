@@ -5,9 +5,11 @@
 //! Work that would destroy the caller (closing a tab from its own event) or
 //! open a modal loop is queued as a [`Cmd`] and run from the message pump.
 
+mod downloads;
 mod extensions;
 mod logins;
 mod sleep;
+mod update;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashSet, VecDeque};
@@ -21,7 +23,7 @@ use serde_json::json;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
 use windows::core::{Interface, Result, HSTRING, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -41,6 +43,7 @@ use crate::system;
 use crate::vault::{LoginInfo, Vault};
 use crate::view::{flag, response, text, View};
 use crate::window::{self, Fullscreen};
+use downloads::FileAction;
 use extensions::{Installed, Work};
 use logins::{Attempt, OfferAnswer, Secret};
 
@@ -48,9 +51,12 @@ pub const WM_COMMANDS: u32 = WM_APP + 1;
 pub const WM_STATE: u32 = WM_APP + 2;
 pub const WM_VERIFIED: u32 = WM_APP + 3;
 pub const WM_EXTENSIONS: u32 = WM_APP + 4;
+pub const WM_UPDATE: u32 = WM_APP + 5;
 pub const TIMER_GUARD: usize = 1;
 pub const TIMER_CLIPBOARD: usize = 2;
 pub const TIMER_SLEEP: usize = 3;
+pub const TIMER_UPDATE: usize = 4;
+pub const TIMER_DOWNLOADS: usize = 5;
 
 // `.invalid` is reserved (RFC 2606): these can never resolve to a real site.
 const UI_ORIGIN: &str = "https://ui.pluto.invalid/";
@@ -107,6 +113,10 @@ pub enum Cmd {
     ExtensionCopied(String),
     RemoveExtension(String),
     ClosePopup(isize),
+    Restart,
+    UseFile(u32, FileAction),
+    ReviewDownload(u32),
+    DownloadsFolder,
 }
 
 pub struct Tab {
@@ -199,6 +209,24 @@ enum UiMsg {
     ImportLogins,
     CheckDefault,
     BeDefault,
+    CheckUpdate,
+    DownloadUpdate,
+    Restart,
+    Downloads,
+    OpenDownload {
+        id: u32,
+    },
+    ShowDownload {
+        id: u32,
+    },
+    CancelDownload {
+        id: u32,
+    },
+    ReviewDownload {
+        id: u32,
+    },
+    ClearDownloads,
+    DownloadsFolder,
     Extensions,
     OtherBrowsers,
     OpenStore,
@@ -274,6 +302,15 @@ pub struct App {
     popup: RefCell<Option<Rc<Popup>>>,
     downloading: Cell<bool>,
     work: Arc<Mutex<Vec<Work>>>,
+    updater: update::Updater,
+    /// Newest first.
+    downloads: RefCell<Vec<Rc<downloads::Download>>>,
+    next_download: Cell<u32>,
+    downloads_queued: Cell<bool>,
+    /// Closed tabs whose webview still has a download to finish.
+    finishing: RefCell<Vec<Rc<Tab>>>,
+    /// The engine's own list was asked for.
+    reviewing: Cell<bool>,
 }
 
 impl App {
@@ -319,6 +356,12 @@ impl App {
             popup: RefCell::default(),
             downloading: Cell::new(false),
             work: Arc::default(),
+            updater: Default::default(),
+            downloads: RefCell::default(),
+            next_download: Cell::new(1),
+            downloads_queued: Cell::new(false),
+            finishing: RefCell::default(),
+            reviewing: Cell::new(false),
         });
         app.reload_logins();
         app
@@ -334,6 +377,7 @@ impl App {
             }
         });
         self.start_sleeping();
+        self.start_updates();
         let dir = HSTRING::from(self.store.webview_dir().as_os_str());
         let app = self.clone();
         let handler =
@@ -378,7 +422,7 @@ impl App {
                 }
             },
         )?;
-        self.open(first.as_deref().unwrap_or(START_URL), true, None);
+        self.open_first(first.as_deref());
         Ok(())
     }
 
@@ -499,6 +543,7 @@ impl App {
                 UiMsg::Ready => {
                     self.ui_ready.set(true);
                     self.send_extensions();
+                    self.send_update();
                     self.changed();
                     self.focus_active();
                 }
@@ -567,6 +612,16 @@ impl App {
                     self.to_ui(json!({ "t": "default", "on": system::is_default() }));
                 }
                 UiMsg::BeDefault => self.post(Cmd::BeDefault),
+                UiMsg::CheckUpdate => self.check_for_update(true),
+                UiMsg::DownloadUpdate => self.download_update(),
+                UiMsg::Restart => self.post(Cmd::Restart),
+                UiMsg::Downloads => self.send_downloads(),
+                UiMsg::OpenDownload { id } => self.post(Cmd::UseFile(id, FileAction::Open)),
+                UiMsg::ShowDownload { id } => self.post(Cmd::UseFile(id, FileAction::Show)),
+                UiMsg::CancelDownload { id } => self.cancel_download(id),
+                UiMsg::ReviewDownload { id } => self.post(Cmd::ReviewDownload(id)),
+                UiMsg::ClearDownloads => self.clear_downloads(),
+                UiMsg::DownloadsFolder => self.post(Cmd::DownloadsFolder),
                 UiMsg::Extensions => self.send_extensions(),
                 UiMsg::OtherBrowsers => self.send_other_browsers(),
                 UiMsg::OpenStore => self.open(WEB_STORE, true, None),
@@ -688,7 +743,7 @@ impl App {
         };
         let result = self.glass.new_page().and_then(|visual| {
             let (app, url, page) = (self.clone(), url.to_owned(), visual.clone());
-            View::create(&env, self.hwnd, None, &visual, move |view| {
+            logins::create_page(&env, self.hwnd, &visual, move |view| {
                 let tab = view.and_then(|v| app.tab_created(v, page.clone(), &url));
                 match tab {
                     Ok(tab) => {
@@ -844,10 +899,14 @@ impl App {
         }
         window::forget(&tab.view);
         let _ = self.glass.remove_page(&tab.visual);
-        // SAFETY: the tab is already out of the list, and closes are never run
-        // from inside one of its own event handlers (see Cmd::Close).
-        unsafe {
-            let _ = tab.view.ctl.Close();
+        if tab.downloading() {
+            self.finish_downloads_of(tab);
+        } else {
+            // SAFETY: the tab is already out of the list, and closes are never run
+            // from inside one of its own event handlers (see Cmd::Close).
+            unsafe {
+                let _ = tab.view.ctl.Close();
+            }
         }
         match next {
             None => self.quit(),
@@ -859,7 +918,8 @@ impl App {
     pub fn quit(&self) {
         self.clear_clipboard();
         self.close_popup(None);
-        let tabs = std::mem::take(&mut *self.tabs.borrow_mut());
+        let mut tabs = std::mem::take(&mut *self.tabs.borrow_mut());
+        tabs.append(&mut self.finishing.borrow_mut());
         // SAFETY: closing our own webviews, then our own window.
         unsafe {
             for tab in &tabs {
@@ -885,8 +945,7 @@ impl App {
             // Only for page-watch.js; `PageMsg` is all a page can say.
             settings.SetIsWebMessageEnabled(true)?;
             settings.SetAreHostObjectsAllowed(false)?;
-            logins::watch(&tab.view)?;
-            sleep::watch_downloads(tab)?;
+            downloads::watch(self, tab)?;
             sleep::watch_sound(tab)?;
             let c = ctx();
             let h = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
@@ -898,17 +957,6 @@ impl App {
                 Ok(())
             }));
             web.add_WebMessageReceived(&h, &mut 0)?;
-            if let Ok(w9) = web.cast::<ICoreWebView2_9>() {
-                let s = self.scale.get();
-                w9.SetDefaultDownloadDialogCornerAlignment(
-                    COREWEBVIEW2_DEFAULT_DOWNLOAD_DIALOG_CORNER_ALIGNMENT_TOP_RIGHT,
-                )?;
-                w9.SetDefaultDownloadDialogMargin(POINT {
-                    x: (10.0 * s) as i32,
-                    y: (58.0 * s) as i32,
-                })?;
-            }
-
             // Magic Guard sees every request this API reports, workers included.
             let all = HSTRING::from("*");
             match web.cast::<ICoreWebView2_22>() {
@@ -1289,6 +1337,10 @@ impl App {
                         self.ask("Default browser", &text, MB_ICONWARNING);
                     }
                 }
+                Cmd::Restart => self.restart_to_update(),
+                Cmd::UseFile(id, action) => self.use_file(id, action),
+                Cmd::ReviewDownload(id) => self.review_download(id),
+                Cmd::DownloadsFolder => self.open_downloads_folder(),
                 Cmd::AddFolder => self.add_folder(),
                 Cmd::AddFromBrowser(browser, id) => self.add_from_browser(&browser, &id),
                 Cmd::ExtensionReady(id, update) => self.extension_ready(&id, update),

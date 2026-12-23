@@ -13,14 +13,14 @@ use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    DownloadStartingEventHandler, GetNonDefaultPermissionSettingsCompletedHandler,
-    IsDocumentPlayingAudioChangedEventHandler, TrySuspendCompletedHandler,
+    GetNonDefaultPermissionSettingsCompletedHandler, IsDocumentPlayingAudioChangedEventHandler,
+    TrySuspendCompletedHandler,
 };
 use windows::core::{Interface, Result};
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 use windows::UI::Composition::ContainerVisual;
 
-use super::{App, Cmd, Tab, TIMER_SLEEP};
+use super::{logins, App, Cmd, Tab, TIMER_SLEEP};
 use crate::view::{flag, text, View};
 use crate::window;
 
@@ -49,8 +49,7 @@ impl Tab {
         Some(since.elapsed())
     }
 
-    /// Work the user would notice stopping.
-    fn busy(&self) -> bool {
+    pub(super) fn downloading(&self) -> bool {
         // SAFETY: COM calls on the UI thread with valid out-pointers.
         unsafe {
             let mut downloads = self.downloads.take();
@@ -60,8 +59,16 @@ impl Tab {
             });
             let downloading = !downloads.is_empty();
             self.downloads.borrow_mut().append(&mut downloads);
+            downloading
+        }
+    }
+
+    /// Work the user would notice stopping.
+    fn busy(&self) -> bool {
+        // SAFETY: a COM call on the UI thread with a valid out-pointer.
+        unsafe {
             self.loading.get()
-                || downloading
+                || self.downloading()
                 || self
                     .view
                     .web
@@ -165,24 +172,6 @@ pub fn watch_sound(tab: &Rc<Tab>) -> Result<()> {
     unsafe { web.add_IsDocumentPlayingAudioChanged(&handler, &mut 0) }
 }
 
-/// Remember a tab's downloads, so it is not put to sleep during one.
-pub fn watch_downloads(tab: &Rc<Tab>) -> Result<()> {
-    let Ok(web) = tab.view.web.cast::<ICoreWebView2_4>() else {
-        return Ok(());
-    };
-    let weak = Rc::downgrade(tab);
-    let handler = DownloadStartingEventHandler::create(Box::new(move |_, args| {
-        if let (Some(tab), Some(args)) = (weak.upgrade(), args) {
-            // SAFETY: COM call on the UI thread.
-            let download = unsafe { args.DownloadOperation()? };
-            tab.downloads.borrow_mut().push(download);
-        }
-        Ok(())
-    }));
-    // SAFETY: COM call on the UI thread; the handler holds a weak reference.
-    unsafe { web.add_DownloadStarting(&handler, &mut 0) }
-}
-
 impl App {
     pub fn start_sleeping(&self) {
         let delays = [self.sleep_after_minutes, self.discard_after_minutes];
@@ -247,7 +236,7 @@ impl App {
         let Some(env) = self.env.get() else { return };
         let result = self.glass.new_page().and_then(|visual| {
             let (app, old, page) = (self.clone(), old.clone(), visual.clone());
-            View::create(env, self.hwnd, None, &visual, move |view| {
+            logins::create_page(env, self.hwnd, &visual, move |view| {
                 old.reopening.set(false);
                 let revived = view.and_then(|v| app.replace_tab(&old, v, page.clone()));
                 match revived {

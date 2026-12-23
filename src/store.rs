@@ -25,6 +25,8 @@ pub struct Settings {
     pub sleep_after_minutes: f64,
     /// Minutes before its page is closed, to load again when shown; 0 for never.
     pub discard_after_minutes: f64,
+    /// Ask GitHub for a newer Pluto now and then (Windows build only so far).
+    pub check_for_updates: bool,
 }
 
 impl Default for Settings {
@@ -36,6 +38,7 @@ impl Default for Settings {
             always_show_bar: false,
             sleep_after_minutes: 5.0,
             discard_after_minutes: 60.0,
+            check_for_updates: true,
         }
     }
 }

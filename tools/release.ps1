@@ -7,6 +7,8 @@ try {
     $cargo = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { "$HOME\.cargo" }
     # Later rules win, so the narrowest comes last. 0x1f separates arguments.
     $env:CARGO_ENCODED_RUSTFLAGS = @("--remap-path-prefix=$HOME=home", "--remap-path-prefix=$cargo=cargo", "--remap-path-prefix=$root=pluto") -join [char]0x1f
+    $version = (cargo pkgid -p pluto) -replace '.*[#@]'
+    if ((Get-Content app.rc -Raw) -notmatch [regex]::Escape("`"FileVersion`", `"$version`"")) { throw "app.rc is not at version $version" }
     # Its own folder: other flags would otherwise rebuild everything each time.
     cargo build --release --locked --target-dir target\publish
     if ($LASTEXITCODE) { throw 'the build failed' }
@@ -18,6 +20,7 @@ try {
     $null = New-Item -ItemType Directory -Force target\dist
     Copy-Item $built target\dist\Pluto.exe
     Copy-Item LICENSE, THIRD-PARTY-LICENSES.txt target\dist
+    "Pluto $version"
     Get-FileHash target\dist\Pluto.exe -Algorithm SHA256 | Format-List
 } finally {
     Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction Ignore

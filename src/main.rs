@@ -7,10 +7,12 @@ mod app;
 mod extensions;
 mod glass;
 mod guard;
+mod net;
 mod popup;
 mod start;
 mod store;
 mod system;
+mod update;
 mod vault;
 mod view;
 mod window;
@@ -80,6 +82,7 @@ fn run() -> Result<()> {
             DispatchMessageW(&msg);
         }
     }
+    update::restart_if_asked();
     Ok(())
 }
 

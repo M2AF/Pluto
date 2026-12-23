@@ -1,18 +1,23 @@
 //! The password manager's behaviour: offers to save, filling, and handing out
 //! passwords. Storage is in `vault.rs`; the page side in `ui/page-*.js`.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::json;
+use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment;
 use webview2_com::{
     AddScriptToExecuteOnDocumentCreatedCompletedHandler, ExecuteScriptCompletedHandler,
 };
 use windows::core::{Result, HSTRING};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
     KillTimer, SetTimer, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_YESNO,
 };
+use windows::UI::Composition::ContainerVisual;
 
 use super::{App, Cmd, Tab, TIMER_CLIPBOARD, WM_VERIFIED};
 use crate::system;
@@ -84,15 +89,41 @@ enum PageMsg {
     Edited,
 }
 
-/// Have every page the view loads report the logins typed into it.
-pub(super) fn watch(view: &View) -> Result<()> {
-    let done =
-        AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(|status, _| status));
-    // SAFETY: COM call on the UI thread; the string outlives it.
-    unsafe {
-        view.web
-            .AddScriptToExecuteOnDocumentCreated(&HSTRING::from(WATCH_SCRIPT), &done)
-    }
+/// Create the webview of a tab, ready to load a page: one that loads before the
+/// script is in place never says what is typed into it.
+pub(super) fn create_page(
+    env: &ICoreWebView2Environment,
+    hwnd: HWND,
+    visual: &ContainerVisual,
+    done: impl FnOnce(Result<View>) + 'static,
+) -> Result<()> {
+    View::create(env, hwnd, None, visual, move |view| {
+        let view = match view {
+            Ok(view) => view,
+            Err(e) => return done(Err(e)),
+        };
+        let web = view.web.clone();
+        // Shared, because the handler is lost if the call itself fails.
+        let rest = Rc::new(Cell::new(Some((view, done))));
+        let ready = rest.clone();
+        let handler = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(
+            move |status, _| {
+                if let Some((view, done)) = ready.take() {
+                    done(status.map(|()| view));
+                }
+                Ok(())
+            },
+        ));
+        // SAFETY: COM call on the UI thread; the string outlives it.
+        let asked = unsafe {
+            web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(WATCH_SCRIPT), &handler)
+        };
+        if let Err(e) = asked {
+            if let Some((_, done)) = rest.take() {
+                done(Err(e));
+            }
+        }
+    })
 }
 
 impl App {

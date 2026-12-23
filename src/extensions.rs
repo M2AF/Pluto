@@ -9,11 +9,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
-use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Security::Cryptography::*;
 
+use crate::net::{self, sha256, Failure};
 use crate::start::base64;
 
 const STORE_PAGE: &str = "https://chromewebstore.google.com/";
@@ -385,17 +384,8 @@ fn fields(mut data: &[u8]) -> Option<Vec<(u64, &[u8])>> {
     Some(out)
 }
 
-fn sha256(data: &[u8]) -> Outcome<[u8; 32]> {
-    let mut hash = [0; 32];
-    // SAFETY: the output buffer has the digest's size.
-    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) }
-        .ok()
-        .map_err(explain)?;
-    Ok(hash)
-}
-
 fn id_of(key: &[u8]) -> Outcome<String> {
-    let hash = sha256(key)?;
+    let hash = sha256(key).map_err(explain)?;
     Ok(hash[..16]
         .iter()
         .flat_map(|b| [b >> 4, b & 15])
@@ -405,7 +395,7 @@ fn id_of(key: &[u8]) -> Outcome<String> {
 
 /// RSA PKCS#1 v1.5 with SHA-256; `key` is a DER SubjectPublicKeyInfo.
 fn signed_by(key: &[u8], signature: &[u8], data: &[u8]) -> Outcome<bool> {
-    let hash = sha256(data)?;
+    let hash = sha256(data).map_err(explain)?;
     let mut info: *mut CERT_PUBLIC_KEY_INFO = std::ptr::null_mut();
     let mut size = 0;
     // SAFETY: CryptDecodeObjectEx allocates `info`, which is freed once the key
@@ -532,98 +522,21 @@ fn offered_version(xml: &str) -> Option<String> {
     ok.then(|| version.to_owned())
 }
 
-struct Handle(*mut c_void);
-
-impl Handle {
-    fn new(raw: *mut c_void) -> Outcome<Self> {
-        if raw.is_null() {
-            Err(windows::core::Error::from_thread().message())
-        } else {
-            Ok(Self(raw))
-        }
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        // SAFETY: an open WinHTTP handle owned by this value.
-        unsafe {
-            let _ = WinHttpCloseHandle(self.0);
-        }
-    }
-}
-
-/// An https request without cookies or any identification. Blocks.
 fn get(path: &str) -> Outcome<Vec<u8>> {
-    let offline = |e: windows::core::Error| {
-        format!(
-            "The Chrome Web Store could not be reached. ({:#010x})",
-            e.code().0
-        )
-    };
-    // SAFETY: handles are closed in reverse order on return, strings and
-    // buffers outlive each synchronous call.
-    unsafe {
-        let session = Handle::new(WinHttpOpen(
-            w!("Pluto"),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            None,
-            None,
-            0,
-        ))?;
-        WinHttpSetTimeouts(session.0, 15_000, 15_000, 30_000, 30_000).map_err(offline)?;
-        let host = Handle::new(WinHttpConnect(
-            session.0,
-            &HSTRING::from(UPDATE_HOST),
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        ))?;
-        let request = Handle::new(WinHttpOpenRequest(
-            host.0,
-            w!("GET"),
-            &HSTRING::from(path),
-            None,
-            None,
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        ))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(offline)?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(offline)?;
-        let (mut status, mut size) = (0u32, 4u32);
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-            None,
-            Some((&raw mut status).cast()),
-            &mut size,
-            std::ptr::null_mut(),
-        )
-        .map_err(offline)?;
-        if status != 200 {
-            return Err(format!(
-                "The Chrome Web Store has no download for this extension. (HTTP {status})"
-            ));
+    net::get(
+        &format!("https://{UPDATE_HOST}{path}"),
+        MAX_DOWNLOAD,
+        |_| (),
+    )
+    .map_err(|e| match e {
+        Failure::Offline(code) => {
+            format!("The Chrome Web Store could not be reached. ({code:#010x})")
         }
-        let mut body = vec![];
-        let mut chunk = vec![0u8; 64 * 1024];
-        loop {
-            let mut got = 0;
-            WinHttpReadData(
-                request.0,
-                chunk.as_mut_ptr().cast(),
-                chunk.len() as u32,
-                &mut got,
-            )
-            .map_err(offline)?;
-            if got == 0 {
-                return Ok(body);
-            }
-            body.extend_from_slice(&chunk[..got as usize]);
-            if body.len() > MAX_DOWNLOAD {
-                return Err("The extension is too large.".into());
-            }
+        Failure::Status(status) => {
+            format!("The Chrome Web Store has no download for this extension. (HTTP {status})")
         }
-    }
+        Failure::TooLarge => "The extension is too large.".into(),
+    })
 }
 
 #[cfg(test)]

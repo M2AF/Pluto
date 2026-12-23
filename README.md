@@ -2,7 +2,7 @@
 
 A browser with no toolbar, for Windows and Ubuntu. The page fills the window; move the pointer
 to the top edge and separate glass islands drop in: Tabs, navigation, address,
-Magic Guard and the window buttons.
+Magic Guard, passwords, extensions, downloads and the window buttons.
 
 The shell is Rust. On Windows it is Win32, and pages render in Microsoft Edge
 WebView2; see [Linux](#linux) for the other half.
@@ -43,6 +43,35 @@ cargo build; npm run e2e   # drives the real app
 
 - Starting Pluto again, or opening a link from another program, adds a tab to
   the window already open for that profile.
+
+## Updates (Windows)
+
+Shortly after starting, and once a day, Pluto asks GitHub for the latest release.
+When there is a newer one a green dot appears on **Tabs**, with a button in its
+dropdown, and a card at the top of the window offers the same; **Later** hides the
+card until the next check. One click downloads it, a second restarts Pluto with
+the same tabs. If you just close Pluto, the next start is the new version, without
+them. "Check for updates" is in the Tabs dropdown too.
+
+- The download must match the SHA-256 checksum GitHub publishes for it. It then
+  takes the place of the running program, wherever that is; `Pluto.exe.old` is
+  left beside it until the next start.
+- Nothing is downloaded without a click. `"checkForUpdates": false` in
+  `settings.json` stops the automatic question too.
+
+To publish one, raise the version in `Cargo.toml`, `app.rc` and `app.manifest`,
+then run `pwsh tools/release.ps1` and attach the files in `target/dist` to a
+GitHub release tagged `v<version>`. The program must be named `Pluto.exe`.
+
+## Downloads (Windows)
+
+The button after Extensions lists what was downloaded since Pluto started, with
+progress. A file can be opened, shown in its folder or cancelled. The list opens
+for a moment when a download starts, and the button shows a tick when one ends.
+
+- **Review** appears when the engine doubts a file, as it does for most little-known
+  programs. It opens the engine's own window, the only place to keep or delete it.
+- A download goes on when its tab is closed, but not when Pluto is.
 
 ## Sleeping tabs (Windows)
 
@@ -139,6 +168,9 @@ break go in `magicmoney-unbreak.txt`. Limits of WebView2:
 | `src/app/logins.rs`, `ui/page-*.js` | offering to save, filling, copying; the scripts that run in pages |
 | `src/extensions.rs` | extension packages: download, signature, unpacking, other browsers |
 | `src/app/extensions.rs`, `src/popup.rs`, `ui/popup-*.js` | adding, updating and removing extensions; their buttons and popups |
+| `src/app/downloads.rs` | the Downloads list |
+| `src/update.rs`, `src/app/update.rs` | finding, checking and installing a new version; its button and the restart |
+| `src/net.rs` | downloads and checksums |
 | `src/system.rs` | single instance, default browser, Windows Hello, clipboard, file picker |
 | `src/address.rs`, `src/store.rs` | address or search; settings and recent sites |
 | `src/start.rs`, `ui/backgrounds/` | new tab page; its backgrounds, one picked at random (WebP, quality 90; list new ones in `start.rs`) |

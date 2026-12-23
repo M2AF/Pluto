@@ -66,7 +66,7 @@ function hideSoon(delay = 550) {
   }, delay)
 }
 
-const PANELS = { tabs: 'tabs-panel', guard: 'guard-panel', suggest: 'suggest-panel', keys: 'keys-panel', ext: 'ext-panel' }
+const PANELS = { tabs: 'tabs-panel', guard: 'guard-panel', suggest: 'suggest-panel', keys: 'keys-panel', ext: 'ext-panel', down: 'down-panel' }
 function setPanel(name) {
   if (openPanel === name) return
   if (openPanel === 'keys') leaveKeys()
@@ -76,22 +76,24 @@ function setPanel(name) {
   if (name === 'ext') { extNote = ''; showOthers(false); send({ t: 'extensions' }) }
   for (const [key, id] of Object.entries(PANELS)) {
     $(id).classList.toggle('open', key === name)
-    $({ tabs: 'tabs', guard: 'guard', suggest: 'url', keys: 'keys', ext: 'ext' }[key]).setAttribute('aria-expanded', String(key === name))
+    $({ tabs: 'tabs', guard: 'guard', suggest: 'url', keys: 'keys', ext: 'ext', down: 'down' }[key]).setAttribute('aria-expanded', String(key === name))
   }
+  if (name === 'down') { finished = 0; send({ t: 'downloads' }) }
   if (name) { show(); placePanels() }
+  drawCard()
   trackGlass()
 }
 function placePanels() {
   const a = $('address').getBoundingClientRect()
   Object.assign($('suggest-panel').style, { left: `${a.left}px`, width: `${a.width}px` })
-  for (const [name, width] of [['guard', 296], ['keys', 340], ['ext', 340]]) {
+  for (const [name, width] of [['guard', 296], ['keys', 340], ['ext', 340], ['down', 340]]) {
     const b = $(name).getBoundingClientRect()
     $(PANELS[name]).style.left = `${Math.max(10, Math.min(innerWidth - width - 10, b.right + 4 - width))}px`
   }
 }
 
 // Hovering an island opens its dropdown; leaving both closes it.
-for (const name of ['tabs', 'guard', 'keys', 'ext']) {
+for (const name of ['tabs', 'guard', 'keys', 'ext', 'down']) {
   const button = $(name)
   const panel = $(PANELS[name])
   button.addEventListener('mouseenter', () => {
@@ -115,6 +117,7 @@ function startEditing() {
   send({ t: 'editing', on: true })
   root.classList.add('editing')
   show()
+  drawCard()
   $('url').value = active()?.url ?? ''
   $('url').focus()
   $('url').select()
@@ -126,6 +129,7 @@ function stopEditing() {
   editing = false
   send({ t: 'editing', on: false })
   root.classList.remove('editing')
+  drawCard()
   $('url').blur()
   if (openPanel === 'suggest') setPanel(null)
   hideSoon()
@@ -407,6 +411,122 @@ $('show-others').addEventListener('click', () => showOthers(true))
 $('others-back').addEventListener('click', () => showOthers(false))
 $('add-folder').addEventListener('click', () => send({ t: 'add-folder' }))
 
+// ── Downloads ───────────────────────────────────────────────────────────
+let downloads = []
+let finished = 0 // since the list was last looked at
+const size = bytes => {
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB']
+  let i = 0
+  while (bytes >= 1000 && i < units.length - 1) { bytes /= 1024; i++ }
+  return `${i && bytes < 10 ? bytes.toFixed(1) : Math.round(bytes)} ${units[i]}`
+}
+function gotDownloads(items) {
+  const known = new Map(downloads.map(d => [d.id, d.state]))
+  downloads = items
+  const done = items.filter(d => d.state === 'done' && !['done', 'gone'].includes(known.get(d.id))).length
+  const busy = editing || keysBusy() || state.fullscreen === 'page'
+  if (openPanel !== 'down') finished += done
+  const held = items.some(d => d.state === 'held' && known.get(d.id) !== 'held')
+  if (held && !busy) { clearTimeout(hoverTimer); setPanel('down') }
+  else if (items.some(d => !known.has(d.id)) && !busy) {
+    // Show where it went, then get out of the way.
+    setPanel('down')
+    clearTimeout(hoverTimer)
+    hoverTimer = setTimeout(() => { if (openPanel === 'down' && !$('down-panel').matches(':hover')) { setPanel(null); if (!inside) hideSoon() } }, 3000)
+  } else if (done && !busy) { show(); if (!pinned()) hideSoon(3000) }
+  drawDownloads()
+}
+function drawDownloads() {
+  const running = downloads.filter(d => d.state === 'running').length
+  const held = downloads.some(d => d.state === 'held')
+  $('down-count').hidden = !running && !finished && !held
+  $('down-count').textContent = held ? '!' : running || '✓'
+  const scroll = $('down-list').scrollTop
+  const focus = document.activeElement?.dataset.key
+  $('down-list').replaceChildren(...downloads.map(d => {
+    const li = document.createElement('li')
+    const row = document.createElement('div')
+    row.className = 'row'
+    const open = document.createElement('button')
+    open.className = 'file'
+    open.disabled = d.state !== 'done'
+    open.title = d.state === 'done' ? `Open ${d.name}` : d.name
+    const note = d.state === 'running' ? (d.total ? `${size(d.received)} of ${size(d.total)}` : size(d.received))
+      : d.note || [size(d.received), d.site].filter(Boolean).join(' · ')
+    open.append(...text(d.name, note).childNodes)
+    open.addEventListener('click', () => { send({ t: 'open-download', id: d.id }); setPanel(null) })
+    row.append(icon('file'), open)
+    if (d.state === 'held') {
+      const review = Object.assign(document.createElement('button'), { className: 'review', textContent: 'Review' })
+      review.addEventListener('click', () => { setPanel(null); send({ t: 'review-download', id: d.id }) })
+      row.append(review)
+    }
+    if (d.state === 'running' || d.state === 'held') row.append(keyButton('x', 'Cancel', () => send({ t: 'cancel-download', id: d.id })))
+    if (d.state === 'done') row.append(keyButton('folder', 'Show in folder', () => { send({ t: 'show-download', id: d.id }); setPanel(null) }))
+    for (const [i, b] of [...row.querySelectorAll('button')].entries()) b.dataset.key = `${d.id}-${i}`
+    li.append(row)
+    if (d.state === 'running') {
+      const bar = document.createElement('progress')
+      bar.setAttribute('aria-label', `${d.name} progress`)
+      if (d.total) { bar.max = d.total; bar.value = d.received }
+      li.append(bar)
+    }
+    return li
+  }))
+  $('down-list').scrollTop = scroll
+  if (focus) $('down-list').querySelector(`[data-key="${focus}"]`)?.focus()
+  $('down-note').hidden = !!downloads.length
+  $('down-clear').disabled = downloads.every(d => d.state === 'running' || d.state === 'held')
+  trackGlass()
+}
+$('down-folder').addEventListener('click', () => { setPanel(null); send({ t: 'downloads-folder' }) })
+$('down-clear').addEventListener('click', () => send({ t: 'clear-downloads' }))
+
+// ── Updates ─────────────────────────────────────────────────────────────
+let update = { stage: 'idle' }
+function drawUpdate() {
+  const { stage, current, version, percent, note } = update
+  const [label, message] = {
+    idle: [`Pluto ${current} · Check for updates`, 'check-update'],
+    checking: ['Checking for updates…'],
+    latest: [`Pluto ${current} is up to date`, 'check-update'],
+    available: [`Update to Pluto ${version}`, 'download-update'],
+    downloading: [`Downloading Pluto ${version} · ${percent}%`],
+    ready: [`Restart to finish updating`, 'restart'],
+    failed: version ? [`Try again to update to ${version}`, 'download-update'] : ['Check for updates again', 'check-update'],
+  }[stage]
+  const wanted = stage === 'available' || stage === 'ready'
+  $('update').textContent = label
+  $('update').disabled = !message
+  $('update').classList.toggle('go', wanted)
+  $('update').onclick = () => send({ t: message })
+  $('update-dot').hidden = !wanted
+  $('tabs').title = wanted ? label : ''
+  $('update-note').textContent = note ?? ''
+  drawCard()
+  trackGlass()
+}
+/** The same button, where it is seen without opening anything. */
+let later = false // "Later" lasts until the next look for updates
+function drawCard() {
+  const { stage, version, percent, note } = update
+  const [message, action, click] = {
+    available: [`Pluto ${version} is available`, 'Update', 'download-update'],
+    downloading: [`Downloading Pluto ${version}`],
+    ready: [`Pluto ${version} is ready`, 'Restart', 'restart'],
+    failed: version ? [note, 'Try again', 'download-update'] : [],
+  }[stage] ?? []
+  $('card').classList.toggle('open', !!message && !later && !openPanel && !editing && !state.fullscreen)
+  if (message) $('card-text').textContent = message
+  $('card-go').hidden = !action
+  $('card-go').textContent = action ?? ''
+  $('card-go').onclick = () => send({ t: click })
+  $('card-bar').hidden = stage !== 'downloading'
+  $('card-bar').style.setProperty('--done', `${percent ?? 0}%`)
+  trackGlass()
+}
+$('card-later').addEventListener('click', () => { later = true; drawCard() })
+
 // ── Buttons ─────────────────────────────────────────────────────────────
 const on = (id, fn) => $(id).addEventListener('click', fn)
 on('new', () => send({ t: 'new' }))
@@ -506,6 +626,7 @@ function draw() {
   drawTabs()
   drawKeys()
   drawExtensions()
+  drawCard()
 }
 
 window.chrome.webview.addEventListener('message', ({ data }) => {
@@ -539,6 +660,8 @@ window.chrome.webview.addEventListener('message', ({ data }) => {
       drawExtensions()
       break
     }
+    case 'update': if (data.stage === 'checking') later = false; update = data; drawUpdate(); break
+    case 'downloads': gotDownloads(data.items); break
     case 'default': $('be-default').hidden = data.on; trackGlass(); break
     case 'recents': recents = data.items; if (editing) suggest(''); break
     case 'reveal': show(); hideSoon(1500); break
@@ -587,6 +710,8 @@ new ResizeObserver(trackGlass).observe($('suggest-panel'))
 new ResizeObserver(trackGlass).observe($('guard-panel'))
 new ResizeObserver(trackGlass).observe($('keys-panel'))
 new ResizeObserver(trackGlass).observe($('ext-panel'))
+new ResizeObserver(trackGlass).observe($('down-panel'))
+new ResizeObserver(trackGlass).observe($('card'))
 
 send({ t: 'ready' })
 trackGlass()

@@ -77,10 +77,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .loading #progress::after { animation: slide 1.1s infinite var(--ease); }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
 
-#guard, #keys, #ext { position: relative; }
+#guard, #keys, #ext, #down { position: relative; }
 #guard svg { width: 17px; height: 17px; color: var(--ink-2); }
 .guarded #guard svg { color: #7df0d6; fill: rgb(125 240 214 / .2); }
-#guard-count, #keys-count, #ext-count {
+#guard-count, #keys-count, #ext-count, #down-count {
   position: absolute; top: -7px; right: -9px; min-width: 19px; height: 19px; padding: 0 4px; border-radius: 10px;
   display: grid; place-items: center; font-size: 10px; font-weight: 750; line-height: 1; font-variant-numeric: tabular-nums;
   background: #14203a; box-shadow: 0 0 0 2px var(--lime);
@@ -121,8 +121,13 @@ ul:hover, #keys-panel:hover { --thumb: rgb(255 255 255 / .26); }
 .quiet { width: 100%; height: 32px; border-radius: 10px; color: var(--ink-2); font-size: 12px; }
 .quiet:hover { background: rgb(255 255 255 / .1); color: var(--ink); }
 
-#be-default { margin-top: 4px; }
-#keys svg, #ext svg { color: var(--ink-2); }
+#update, #be-default { margin-top: 4px; }
+#update.go { height: 36px; font-size: 13px; font-weight: 600; background: var(--lime); color: #14203a; }
+#update.go:hover { background: #cdf3a3; }
+#update-note { padding: 2px 10px 6px; text-align: center; user-select: text; overflow-wrap: anywhere; }
+#update-note:empty { display: none; }
+#update-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--lime); }
+#keys svg, #ext svg, #down svg { color: var(--ink-2); }
 #keys-panel { width: 340px; padding: 10px; max-height: calc(100vh - 68px); overflow-y: auto; }
 #keys-panel h2 { font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 2px 4px 4px; }
 #keys-panel input {
@@ -183,6 +188,38 @@ dl.where { display: grid; grid-template-columns: auto 1fr; gap: 2px 10px; margin
 #other-list .add:hover { background: rgb(255 255 255 / .24); }
 #other-list .add:disabled { background: none; color: var(--ink-2); }
 
+#down-panel { width: 340px; padding: 10px; }
+#down-list { max-height: min(420px, calc(100vh - 160px)); overflow-y: auto; }
+#down-list .row { height: 48px; padding: 0 4px 0 8px; }
+#down-list .file { flex: 1; min-width: 0; height: 100%; display: grid; align-content: center; text-align: left; }
+#down-list .file > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#down-list .file span { font-weight: 550; }
+#down-list .file small { color: var(--ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+#down-list .x { opacity: .7; flex: none; }
+#down-list .x:hover, #down-list .x:focus-visible { opacity: 1; }
+#down-list .review { height: 28px; padding: 0 12px; border-radius: 8px; font-size: 12px; font-weight: 600; background: var(--lime); color: #14203a; flex: none; }
+#down-list .review:hover { background: #cdf3a3; }
+#down-list progress { appearance: none; display: block; width: calc(100% - 16px); height: 3px; margin: 0 8px 6px; border: 0; }
+progress::-webkit-progress-bar { border-radius: 2px; background: rgb(255 255 255 / .16); }
+progress::-webkit-progress-value { border-radius: 2px; background: var(--lime); }
+#down-note { padding: 4px; }
+.actions button:disabled { opacity: .45; background: rgb(255 255 255 / .1); }
+
+/* Always below where the islands go, so it stays put when they drop in. */
+#card {
+  position: fixed; top: calc(10px + var(--bar) + 8px); left: 50%; translate: -50% 0; max-width: calc(100vw - 20px);
+  display: flex; align-items: center; gap: 6px; padding: 7px 7px 7px 16px; border-radius: 16px; overflow: hidden;
+  opacity: 0; transform: translateY(-8px); visibility: hidden;
+  transition: opacity .18s, transform .28s var(--ease), visibility 0s .18s;
+}
+#card.open { opacity: 1; transform: none; visibility: visible; transition-delay: 0s; }
+#card span { font-weight: 550; margin-right: 8px; }
+#card button { height: 32px; padding: 0 14px; border-radius: 10px; font-weight: 600; background: rgb(255 255 255 / .1); white-space: nowrap; }
+#card button:hover { background: rgb(255 255 255 / .18); }
+#card .go { background: var(--lime); color: #14203a; }
+#card .go:hover { background: #cdf3a3; }
+#card-bar { position: absolute; left: 0; bottom: 0; height: 3px; width: var(--done); background: var(--lime); transition: width .2s; }
+
 #guard-panel { width: 296px; padding: 14px; }
 .guard-head { display: flex; gap: 12px; align-items: center; margin-bottom: 10px; }
 .guard-head img { border-radius: 11px; }
@@ -207,6 +244,7 @@ dt { font-size: 12px; color: var(--ink-2); }
   .label span { display: none; }
   #bar { gap: 8px; }
 }
+@media (max-width: 640px) { .side, .center { gap: 4px; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: .01s !important; animation-duration: 3s !important; }
 }
