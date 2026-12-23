@@ -1,0 +1,74 @@
+/* The look of ui/chrome.css, in GTK's CSS. The blur is drawn by stage.rs. */
+window.pluto { background: #020204; color: #f1f4ff; border-radius: 10px; }
+/* Without a compositor there is no shadow, so GTK keeps a border for resizing. */
+window.pluto.solid-csd { border-radius: 0; margin: 0; padding: 0 3px 3px; background: #020204; box-shadow: none; border: none; }
+window.pluto.solid-csd.maximized, window.pluto.solid-csd.fullscreen { padding: 0; }
+window.pluto.maximized, window.pluto.fullscreen { border-radius: 0; }
+.pluto * { font-family: "Ubuntu Sans", "Ubuntu", "Cantarell", "Noto Sans", sans-serif; font-size: 13px; }
+.pluto lineicon { min-width: 16px; min-height: 16px; }
+
+.glass {
+  background: linear-gradient(180deg, rgba(28, 42, 80, .66), rgba(12, 21, 43, .80));
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, .5),
+    inset 0 0 0 1px rgba(255, 255, 255, .16),
+    inset 0 -1px 1px rgba(170, 205, 255, .3),
+    0 3px 9px rgba(6, 9, 34, .3);
+}
+.island { border-radius: 13px; padding: 4px; min-height: 32px; }
+.nub { border-radius: 3px; min-width: 72px; min-height: 6px; opacity: .75; }
+.panel { border-radius: 16px; padding: 6px; background: linear-gradient(180deg, rgba(26, 40, 76, .74), rgba(12, 20, 42, .84)); }
+
+.pluto button {
+  background: none; border: none; box-shadow: none; outline: none; text-shadow: none; color: #f1f4ff;
+  min-height: 32px; min-width: 32px; padding: 0; margin: 0; border-radius: 9px; font-weight: normal;
+}
+.pluto button:hover, .pluto button.open { background: rgba(255, 255, 255, .13); }
+.pluto button:active { background: rgba(255, 255, 255, .2); }
+.pluto button:disabled { opacity: .35; }
+.pluto button:focus-visible { box-shadow: inset 0 0 0 2px #bdec89; }
+.pluto button.label { padding: 0 10px; font-weight: 600; }
+.pluto button.close:hover { background: #e5484d; }
+.count { font-size: 12px; font-weight: 700; color: #bdec89; }
+
+.address { padding: 4px 8px; }
+.address.editing { box-shadow: inset 0 0 0 1.5px rgba(189, 236, 137, .8), 0 3px 9px rgba(6, 9, 34, .3); }
+.pluto button.site, .pluto button.site:hover, .pluto button.site:active { background: none; padding: 0 8px; font-weight: 500; }
+.address text, .find text { min-height: 32px; padding: 0 8px; background: none; color: #f1f4ff; caret-color: #bdec89; }
+.pluto text selection { background: rgba(189, 236, 137, .35); color: #ffffff; }
+.pluto text > placeholder { color: #ccd4ee; }
+.address progress, .address trough { min-height: 2px; min-width: 0; margin: 0; padding: 0; border: none; box-shadow: none; }
+.address trough { background: none; }
+.address progress { background: #bdec89; border-radius: 1px; }
+
+.dim { color: #ccd4ee; font-weight: normal; }
+.small { font-size: 12px; }
+.shield { color: #ccd4ee; }
+.shield.on { color: #7df0d6; }
+.badge {
+  min-width: 11px; min-height: 17px; padding: 0 4px; border-radius: 10px; font-size: 10px; font-weight: 700;
+  background: #14203a; box-shadow: 0 0 0 2px #bdec89;
+  transform: translate(8px, -8px); /* hangs off the island's corner */
+}
+
+.row { border-radius: 10px; min-height: 38px; }
+.row:hover, .row.at { background: rgba(255, 255, 255, .1); }
+.row.active { background: rgba(255, 255, 255, .16); }
+.pluto .row button.pick, .pluto .row button.pick:hover { background: none; min-height: 38px; padding: 0 4px 0 10px; }
+.pluto .row button.x { min-width: 26px; min-height: 26px; border-radius: 8px; opacity: 0; margin-right: 6px; }
+.pluto .row:hover button.x, .pluto .row.active button.x, .pluto .row button.x:focus-visible { opacity: 1; }
+.pluto button.quiet { color: #ccd4ee; font-size: 12px; border-radius: 10px; }
+.rule { border-top: 1px solid rgba(255, 255, 255, .12); }
+
+.guard { padding: 14px; }
+.mascot { border-radius: 11px; }
+.guard .title { font-size: 15px; font-weight: 700; }
+.guard .number { font-size: 20px; font-weight: 700; }
+.pluto button.reload { background: rgba(255, 255, 255, .1); margin-top: 10px; }
+.pluto switch { background: rgba(255, 255, 255, .2); border: none; box-shadow: none; outline: none; border-radius: 11px; min-width: 38px; min-height: 22px; }
+.pluto switch:checked { background: #bdec89; }
+.pluto switch > slider { min-width: 16px; min-height: 16px; margin: 3px; border-radius: 8px; background: #ffffff; border: none; box-shadow: none; }
+.pluto switch:checked > slider { background: #14203a; }
+.pluto switch > image { color: transparent; }
+.pluto switch:disabled { opacity: .4; }
+.toast { padding: 6px 8px 6px 16px; border-radius: 14px; }

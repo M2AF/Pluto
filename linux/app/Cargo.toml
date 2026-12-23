@@ -1,0 +1,20 @@
+[package]
+name = "pluto-linux"
+version = "0.1.0"
+edition = "2021"
+description = "Pluto for Linux, on GTK and WebKitGTK"
+publish = false
+
+[[bin]]
+name = "pluto"
+path = "src/main.rs"
+
+[dependencies]
+adblock = { version = "=0.13.2", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+webkit = { package = "webkit6", version = "0.6", features = ["v2_44"] }

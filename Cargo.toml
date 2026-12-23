@@ -1,0 +1,80 @@
+[workspace]
+members = ["linux/app", "linux/guard-plugin"]
+default-members = ["."]
+
+[package]
+name = "pluto"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "A chromeless Windows browser with floating glass islands and Magic Guard built in"
+publish = false
+
+[[bin]]
+name = "pluto"
+path = "src/main.rs"
+
+[dependencies]
+# Same engine version and features as the wallet's native/magic-guard-core and its desktop
+# adblock-rs binding, so every Magic Guard target makes identical decisions.
+adblock = { version = "=0.13.2", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+# Which hosts share an owner (public suffix list); adblock already brings it in.
+psl = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+webview2-com = "0.39.1"
+# IUnknown/#[implement] expansions refer to this crate by name.
+windows-core = "0.62"
+windows-future = "0.3"
+windows-numerics = "0.3"
+# Chrome Web Store packages are zip archives.
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[dependencies.windows]
+version = "0.62.2"
+features = [
+  "Foundation",
+  "Foundation_Numerics",
+  "Graphics_Effects",
+  "Security_Credentials_UI",
+  "System",
+  "UI",
+  "UI_Composition",
+  "UI_Composition_Desktop",
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Networking_WinHttp",
+  "Win32_Security",
+  "Win32_Security_Cryptography",
+  "Win32_System_Com",
+  "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_System_WinRT",
+  "Win32_System_WinRT_Composition",
+  "Win32_System_WinRT_Graphics_Direct2D",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-resource = "3"
+
+# The Linux plugin's build script compiles the filter lists; unoptimized, that crawls.
+[profile.dev.build-override]
+opt-level = 2
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pluto
+Comment=Browse the web with nothing in the way
+Exec=pluto %U
+Icon=pluto
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=dev.pluto.Browser

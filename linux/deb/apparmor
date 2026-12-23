@@ -1,0 +1,10 @@
+# WebKit sandboxes each page with user namespaces, which Ubuntu 24.04 and later
+# allow only for named programs. This names Pluto and restricts nothing else.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile pluto /usr/bin/pluto flags=(unconfined) {
+  userns,
+
+  include if exists <local/pluto>
+}

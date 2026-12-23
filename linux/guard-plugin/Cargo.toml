@@ -1,0 +1,25 @@
+[package]
+name = "pluto-guard"
+version = "0.1.0"
+edition = "2021"
+description = "Magic Guard inside WebKit's page processes (Linux)"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+adblock = { version = "=0.13.2", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+serde = { version = "1", features = ["derive"] }
+url = "2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+glib = "0.22"
+
+[build-dependencies]
+adblock = { version = "=0.13.2", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+serde = { version = "1", features = ["derive"] }
+url = "2"
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+pkg-config = "0.3"

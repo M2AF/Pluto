@@ -1,0 +1,7 @@
+{
+  "name": "pluto-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": { "e2e": "node e2e/smoke.mjs && node e2e/sleep.mjs && node e2e/discard.mjs && node e2e/passwords.mjs && node e2e/extensions.mjs" },
+  "devDependencies": { "playwright-core": "1.61.1" }
+}

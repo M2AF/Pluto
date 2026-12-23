@@ -1,0 +1,12 @@
+[Adblock Plus 2.0]
+! Title: Magic Money compatibility/allow list
+! Description: Narrow, hand-written exceptions for cases where EasyList/EasyPrivacy
+!   break a real dApp inside the Magic Money browser. Empty until a specific,
+!   reproduced breakage is found — do not add a rule here speculatively. Every
+!   entry must explain WHY (which dApp, which request, what broke) in a comment
+!   directly above it, per MAGIC_GUARD_IMPLEMENTATION_PLAN.md section 15.
+! consent.google.com ("Before you continue to Google"; shown before the Chrome Web
+!   Store, YouTube and Search in Europe): EasyPrivacy's /log?format= blocks its
+!   request to play.google.com/log. The page then rejects the visitor's choice with
+!   "There seems to be a problem" and never continues. Reproduced 2026-12-21.
+@@||play.google.com/log?$xmlhttprequest,domain=consent.google.com
