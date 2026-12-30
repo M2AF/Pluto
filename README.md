@@ -304,3 +304,7 @@ linux/dev.sh python3 linux/test/agents.py                  # agents, passwords, 
 Pluto is under the [MIT licence](LICENSE). It includes work under other licences,
 the filter lists among them: see [NOTICES](assets/NOTICES.md) and
 [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES.txt).
+
+## Terms of Service
+
+By viewing, downloading, testing, or using this software or repository, you agree to the [Reciprocal Terms of Service and Content License Agreement](TERMS_OF_SERVICE.md).
