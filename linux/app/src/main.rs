@@ -8,11 +8,23 @@ mod address;
 #[allow(dead_code)]
 #[path = "../../../src/guard.rs"]
 mod guard;
+#[cfg(target_os = "linux")]
+#[path = "../../../src/mcp.rs"]
+mod mcp;
+#[cfg(target_os = "linux")]
+#[path = "../../../src/release.rs"]
+mod release;
 #[path = "../../../src/start.rs"]
 mod start;
 #[allow(dead_code)]
 #[path = "../../../src/store.rs"]
 mod store;
+#[cfg(target_os = "linux")]
+#[path = "../../../src/task.rs"]
+mod task;
+#[cfg(target_os = "linux")]
+#[path = "../../../src/vault.rs"]
+mod vault;
 
 #[cfg(target_os = "linux")]
 mod app;
@@ -21,10 +33,20 @@ mod chrome;
 #[cfg(target_os = "linux")]
 mod icon;
 #[cfg(target_os = "linux")]
+mod keyring;
+#[cfg(target_os = "linux")]
+mod pages;
+#[cfg(target_os = "linux")]
+mod pipe;
+#[cfg(target_os = "linux")]
 mod stage;
 
 #[cfg(target_os = "linux")]
 fn main() -> gtk::glib::ExitCode {
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        mcp::run(&app::data_dirs().0);
+        return gtk::glib::ExitCode::SUCCESS;
+    }
     if std::env::var_os("GSK_RENDERER").is_none() && !has_gpu() {
         // GL without a GPU is emulated: it took 4 to 6 times the processor time
         // of GTK's plain renderer, and drew fewer frames with the islands open.

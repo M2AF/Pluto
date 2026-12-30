@@ -72,3 +72,33 @@ window.pluto.maximized, window.pluto.fullscreen { border-radius: 0; }
 .pluto switch > image { color: transparent; }
 .pluto switch:disabled { opacity: .4; }
 .toast { padding: 6px 8px 6px 16px; border-radius: 14px; }
+
+.strong { font-weight: 550; }
+.title { font-size: 15px; font-weight: 700; }
+.heading { color: #ccd4ee; font-size: 12px; font-weight: 600; padding: 8px 4px 4px; }
+.keys, .agents { padding: 14px; }
+.down { padding: 10px; }
+.note { padding: 4px; }
+.pluto text.field { min-height: 32px; padding: 0 10px; margin-top: 4px; border-radius: 9px; background: rgba(0, 0, 0, .24); color: #f1f4ff; caret-color: #bdec89; }
+.pluto text.field:focus-within { box-shadow: inset 0 0 0 1.5px rgba(189, 236, 137, .8); }
+.pluto button.action { min-height: 34px; padding: 0 12px; border-radius: 10px; font-weight: 600; background: rgba(255, 255, 255, .1); }
+.pluto button.action:hover { background: rgba(255, 255, 255, .18); }
+.pluto button.action.square { padding: 0; min-width: 34px; }
+.pluto button.action.go, .pluto button.wanted.quiet { background: #bdec89; color: #14203a; font-weight: 600; }
+.pluto button.action.go:hover, .pluto button.wanted.quiet:hover { background: #cdf3a3; }
+.pluto button.wanted .count { color: #14203a; background: #bdec89; border-radius: 8px; padding: 0 5px; }
+.pluto .row button.x.lit, .pluto button.x.lit { min-width: 28px; min-height: 28px; border-radius: 8px; opacity: .7; margin-right: 2px; }
+.pluto button.x.lit:hover, .pluto button.x.lit:focus-visible { opacity: 1; }
+.pluto .row button.pick.tall { min-height: 48px; }
+.pluto .row button.pick:disabled { opacity: .7; }
+.secret { margin: 0 8px 8px; padding: 6px 8px; border-radius: 10px; background: rgba(0, 0, 0, .24); }
+.pluto .code { font-family: monospace; padding: 4px; }
+progressbar.thin trough { min-height: 3px; background: rgba(255, 255, 255, .16); border: none; border-radius: 2px; }
+progressbar.thin progress { min-height: 3px; background: #bdec89; border: none; border-radius: 2px; }
+
+.card { padding: 7px 7px 7px 16px; border-radius: 16px; }
+.dot { min-width: 8px; min-height: 8px; border-radius: 4px; background: #bdec89; }
+@keyframes breathe { 50% { opacity: .35; } }
+.dot.working { animation: breathe 1.6s infinite ease-in-out; }
+.nub.busy { background: #bdec89; }
+.pluto button.busy lineicon { color: #bdec89; }

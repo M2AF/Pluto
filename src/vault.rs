@@ -1,22 +1,19 @@
 //! Saved logins: one file, encrypted by Windows for this user account (DPAPI),
-//! plus the export format every browser and password manager can write (CSV).
+//! or on Linux an entry in the desktop's keyring (`linux/app/src/keyring.rs`).
+//! Plus the export format every browser and password manager can write (CSV).
 //!
-//! The file is decrypted per operation; only sites and usernames stay in memory.
-//! Unlike `store.rs`, an unreadable file is an error, never "no logins": saving
+//! They are decrypted per operation; only sites and usernames stay in memory.
+//! Unlike `store.rs`, an unreadable store is an error, never "no logins": saving
 //! over it would destroy every password.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io;
 
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
-use windows::core::w;
-use windows::Win32::Foundation::{LocalFree, HLOCAL};
-use windows::Win32::Security::Cryptography::{
-    CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
-};
+
+#[cfg(not(windows))]
+use crate::keyring::Place;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Login {
@@ -55,7 +52,7 @@ pub struct Imported {
     pub skipped: usize,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     site: String,
     username: String,
@@ -135,85 +132,130 @@ impl Logins {
 }
 
 pub struct Vault {
-    path: PathBuf,
+    place: Place,
 }
 
 impl Vault {
-    pub fn new(path: PathBuf) -> Self {
-        Self { path }
+    pub fn new(at: impl Into<Place>) -> Self {
+        Self { place: at.into() }
+    }
+
+    /// See [`Place::unlock`](crate::keyring::Place::unlock).
+    #[cfg(not(windows))]
+    pub fn unlock(&self, done: impl FnOnce(bool) + 'static) {
+        self.place.unlock(done);
     }
 
     pub fn read(&self) -> io::Result<Logins> {
-        match fs::read(&self.path) {
-            Ok(bytes) => Ok(serde_json::from_slice(&unprotect(&bytes)?)?),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Logins::default()),
-            Err(e) => Err(e),
+        match self.place.load()? {
+            Some(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            None => Ok(Logins::default()),
         }
     }
 
     pub fn edit<T>(&self, change: impl FnOnce(&mut Logins) -> T) -> io::Result<T> {
         let mut logins = self.read()?;
         let result = change(&mut logins);
-        let bytes = protect(&serde_json::to_vec(&logins)?)?;
-        let tmp = self.path.with_extension("tmp");
-        let mut file = File::create(&tmp)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp, &self.path)?;
+        self.place.store(&serde_json::to_vec(&logins)?)?;
         Ok(result)
     }
 }
 
-fn blob(bytes: &[u8]) -> io::Result<CRYPT_INTEGER_BLOB> {
-    Ok(CRYPT_INTEGER_BLOB {
-        cbData: u32::try_from(bytes.len()).map_err(io::Error::other)?,
-        pbData: bytes.as_ptr().cast_mut(),
-    })
-}
+#[cfg(windows)]
+use file::Place;
 
-/// Copy out and free a buffer DPAPI allocated.
-///
-/// # Safety
-/// `out` must come from a successful CryptProtectData or CryptUnprotectData.
-unsafe fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
-    let copy = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
-    std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
-    LocalFree(Some(HLOCAL(out.pbData.cast())));
-    copy
-}
+/// A file only this Windows account can read.
+#[cfg(windows)]
+mod file {
+    use std::fs::{self, File};
+    use std::io::{self, Write};
+    use std::path::PathBuf;
 
-fn protect(plain: &[u8]) -> io::Result<Vec<u8>> {
-    let (input, mut out) = (blob(plain)?, CRYPT_INTEGER_BLOB::default());
-    // SAFETY: `input` borrows `plain` for the call; `out` is freed by `take`.
-    unsafe {
-        CryptProtectData(
-            &input,
-            w!("Pluto passwords"),
-            None,
-            None,
-            None,
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut out,
-        )?;
-        Ok(take(out))
+    use windows::core::w;
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
+    };
+
+    pub struct Place(PathBuf);
+
+    impl From<PathBuf> for Place {
+        fn from(path: PathBuf) -> Self {
+            Self(path)
+        }
     }
-}
 
-fn unprotect(secret: &[u8]) -> io::Result<Vec<u8>> {
-    let (input, mut out) = (blob(secret)?, CRYPT_INTEGER_BLOB::default());
-    // SAFETY: as in `protect`.
-    unsafe {
-        CryptUnprotectData(
-            &input,
-            None,
-            None,
-            None,
-            None,
-            CRYPTPROTECT_UI_FORBIDDEN,
-            &mut out,
-        )?;
-        Ok(take(out))
+    impl Place {
+        /// `None` when nothing was ever stored.
+        pub fn load(&self) -> io::Result<Option<Vec<u8>>> {
+            match fs::read(&self.0) {
+                Ok(bytes) => unprotect(&bytes).map(Some),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+
+        pub fn store(&self, plain: &[u8]) -> io::Result<()> {
+            let bytes = protect(plain)?;
+            let tmp = self.0.with_extension("tmp");
+            let mut file = File::create(&tmp)?;
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, &self.0)
+        }
+    }
+
+    fn blob(bytes: &[u8]) -> io::Result<CRYPT_INTEGER_BLOB> {
+        Ok(CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(bytes.len()).map_err(io::Error::other)?,
+            pbData: bytes.as_ptr().cast_mut(),
+        })
+    }
+
+    /// Copy out and free a buffer DPAPI allocated.
+    ///
+    /// # Safety
+    /// `out` must come from a successful CryptProtectData or CryptUnprotectData.
+    unsafe fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
+        let copy = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
+        LocalFree(Some(HLOCAL(out.pbData.cast())));
+        copy
+    }
+
+    fn protect(plain: &[u8]) -> io::Result<Vec<u8>> {
+        let (input, mut out) = (blob(plain)?, CRYPT_INTEGER_BLOB::default());
+        // SAFETY: `input` borrows `plain` for the call; `out` is freed by `take`.
+        unsafe {
+            CryptProtectData(
+                &input,
+                w!("Pluto passwords"),
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )?;
+            Ok(take(out))
+        }
+    }
+
+    fn unprotect(secret: &[u8]) -> io::Result<Vec<u8>> {
+        let (input, mut out) = (blob(secret)?, CRYPT_INTEGER_BLOB::default());
+        // SAFETY: as in `protect`.
+        unsafe {
+            CryptUnprotectData(
+                &input,
+                None,
+                None,
+                None,
+                None,
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out,
+            )?;
+            Ok(take(out))
+        }
     }
 }
 
@@ -463,8 +505,10 @@ mod tests {
         assert_eq!(site(" example.com/login "), "https://example.com");
     }
 
+    #[cfg(windows)]
     #[test]
     fn file_is_encrypted_and_never_replaced_when_unreadable() {
+        use std::fs;
         let path = std::env::temp_dir().join(format!("pluto-vault-{}.dat", std::process::id()));
         let vault = Vault::new(path.clone());
         assert!(vault.read().unwrap().items.is_empty());

@@ -24,18 +24,27 @@ pub const LISTS: [&str; 3] = [
     include_str!("../assets/magic-guard/magicmoney-unbreak.txt"),
 ];
 
-/// Known crypto phishing hosts, from the wallet's browser-manager.ts.
-const PHISHING: [&str; 9] = [
-    "metarnask.io",
-    "myehereum.com",
-    "pancakeswep.finance",
-    "unisvvap.org",
-    "opensea-nft.io",
-    "etherscan-login.com",
-    "metamask-login.com",
-    "wallet-connect.live",
-    "claimreward.net",
+/// 128-bit FNV-1a hashes of known crypto phishing hosts (from the wallet's
+/// browser-manager.ts). Stored hashed so scam domain strings aren't baked into
+/// the binary's static data section.
+const PHISHING_HASHES: [u128; 9] = [
+    0x07b3_585b_1cea_897b_7760_9629_7018_21f1,
+    0x5b0a_18c4_987a_4488_2df2_3edd_a7b2_8419,
+    0x4aef_3339_e33d_e9d1_cf27_f773_6e7f_083f,
+    0x220b_3b43_109e_cb31_9c10_8198_0b2c_117b,
+    0x07b1_9a45_57d7_fefa_1605_2df0_f98a_7611,
+    0x3aac_c112_1d95_0fba_b56f_f30d_b804_9951,
+    0xe4b5_157f_e321_53ab_ab8b_2624_6403_6327,
+    0x04b1_c4d8_224b_d7f6_948a_4384_6111_3411,
+    0x38fa_889d_22cc_a21c_85e5_dfd3_b3f4_248d,
 ];
+
+fn fnv1a_128(host: &str) -> u128 {
+    host.bytes().fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58du128, |h, b| {
+        (h ^ u128::from(b.to_ascii_lowercase()))
+            .wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b)
+    })
+}
 
 pub fn is_phishing(url: &str) -> bool {
     let Ok(url) = Url::parse(url) else {
@@ -44,10 +53,16 @@ pub fn is_phishing(url: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let host = host.trim_end_matches('.');
-    PHISHING
-        .iter()
-        .any(|bad| host == *bad || host.strip_suffix(bad).is_some_and(|p| p.ends_with('.')))
+    let mut suffix = host.trim_end_matches('.');
+    loop {
+        if PHISHING_HASHES.contains(&fnv1a_128(suffix)) {
+            return true;
+        }
+        let Some((_, rest)) = suffix.split_once('.') else {
+            return false;
+        };
+        suffix = rest;
+    }
 }
 
 pub fn build_engine<'a>(lists: impl IntoIterator<Item = &'a str>) -> Engine {
@@ -279,8 +294,20 @@ mod tests {
 
     #[test]
     fn phishing_matches_host_and_subdomains_only() {
-        assert!(is_phishing("https://metarnask.io/"));
-        assert!(is_phishing("https://app.metarnask.io/x"));
+        for host in [
+            "metarnask.io",
+            "myehereum.com",
+            "pancakeswep.finance",
+            "unisvvap.org",
+            "opensea-nft.io",
+            "etherscan-login.com",
+            "metamask-login.com",
+            "wallet-connect.live",
+            "claimreward.net",
+        ] {
+            assert!(is_phishing(&format!("https://{host}/")), "{host}");
+            assert!(is_phishing(&format!("https://app.{host}/x")), "sub.{host}");
+        }
         assert!(!is_phishing("https://notmetarnask.io/"));
         assert!(!is_phishing("https://metamask.io/?u=metarnask.io"));
     }

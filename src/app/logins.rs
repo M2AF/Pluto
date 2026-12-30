@@ -62,6 +62,8 @@ pub(super) struct Attempt {
 pub(super) enum Secret {
     Copy(u32),
     Reveal(u32),
+    /// An agent asked to have a login filled in, and is waiting.
+    Agent,
 }
 
 #[derive(Deserialize)]
@@ -94,10 +96,11 @@ enum PageMsg {
 pub(super) fn create_page(
     env: &ICoreWebView2Environment,
     hwnd: HWND,
+    profile: Option<&str>,
     visual: &ContainerVisual,
     done: impl FnOnce(Result<View>) + 'static,
 ) -> Result<()> {
-    View::create(env, hwnd, None, visual, move |view| {
+    View::create(env, hwnd, profile, visual, move |view| {
         let view = match view {
             Ok(view) => view,
             Err(e) => return done(Err(e)),
@@ -187,17 +190,23 @@ impl App {
     }
 
     pub(super) fn fill(&self, id: u32) {
-        let Some(tab) = self.active_tab() else { return };
+        if let Some(tab) = self.active_tab() {
+            self.fill_in(&tab, id);
+        }
+    }
+
+    /// False when this login does not belong on the page.
+    pub(super) fn fill_in(&self, tab: &Tab, id: u32) -> bool {
         // SAFETY: COM call on the UI thread.
         let url = text(|p| unsafe { tab.view.web.Source(p) });
         let Some(origin) = vault::origin(&url) else {
-            return;
+            return false;
         };
         let Some(login) = self.vault.read().ok().and_then(|l| l.get(id).cloned()) else {
-            return;
+            return false;
         };
         if !vault::fits(&login.site, &url) {
-            return;
+            return false;
         }
         tab.prompted.set(true);
         tab.view.focus();
@@ -210,10 +219,10 @@ impl App {
         // SAFETY: the script outlives the call. It runs in the top document only
         // and checks the origin again itself.
         unsafe {
-            let _ = tab
-                .view
+            tab.view
                 .web
-                .ExecuteScript(&HSTRING::from(format!("{FILL_SCRIPT}({data})")), &done);
+                .ExecuteScript(&HSTRING::from(format!("{FILL_SCRIPT}({data})")), &done)
+                .is_ok()
         }
     }
 
@@ -226,6 +235,10 @@ impl App {
         let (Some(site), Ok(msg)) = (vault::origin(source), serde_json::from_str(message)) else {
             return;
         };
+        // An agent's typing is no reason to offer anything.
+        if tab.agent.in_use() && !matches!(msg, PageMsg::Edited) {
+            return;
+        }
         let active = tab.id == self.active.get() && self.fullscreen.get() != Fullscreen::Page;
         match msg {
             PageMsg::Field => {
@@ -310,6 +323,9 @@ impl App {
 
     /// Copy or show a password, after Windows Hello.
     pub(super) fn use_secret(&self, secret: Secret) {
+        if !matches!(secret, Secret::Agent) {
+            self.agents.hello_passed(false);
+        }
         self.secret.set(Some(secret));
         let recent = self
             .verified_at
@@ -319,6 +335,7 @@ impl App {
             self.release_secret();
         } else if let Err(e) = system::verify_user(self.hwnd, &self.verify_passed, WM_VERIFIED) {
             self.secret.set(None);
+            self.agents.hello_passed(false);
             self.post(Cmd::Say(format!(
                 "Windows could not check that it's you.\n\n{}",
                 e.message()
@@ -332,6 +349,7 @@ impl App {
             self.release_secret();
         } else {
             self.secret.set(None);
+            self.agents.hello_passed(false);
         }
     }
 
@@ -339,7 +357,9 @@ impl App {
         let Some(secret) = self.secret.take() else {
             return;
         };
-        let (Secret::Copy(id) | Secret::Reveal(id)) = secret;
+        let (Secret::Copy(id) | Secret::Reveal(id)) = secret else {
+            return self.agents.hello_passed(true);
+        };
         let Some(login) = self.vault.read().ok().and_then(|l| l.get(id).cloned()) else {
             return;
         };

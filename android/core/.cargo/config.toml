@@ -1,0 +1,6 @@
+# Android 15 devices may use 16 KB memory pages, which the library has to be laid out for.
+[target.aarch64-linux-android]
+rustflags = ["-Clink-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-Clink-arg=-Wl,-z,max-page-size=16384"]

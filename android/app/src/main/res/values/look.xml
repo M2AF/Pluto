@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The colours of ui/chrome.css. -->
+<resources>
+    <color name="space">#020204</color>
+    <color name="ink">#f1f4ff</color>
+    <color name="ink_2">#ccd4ee</color>
+    <color name="lime">#bdec89</color>
+    <color name="guard">#7df0d6</color>
+    <color name="danger">#ff8a8e</color>
+    <style name="Pluto" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/space</item>
+        <item name="android:colorAccent">@color/lime</item>
+    </style>
+</resources>

@@ -13,6 +13,7 @@ root="$work/pluto"
 install -Dm755 "$out/pluto" "$root/usr/bin/pluto"
 install -Dm644 "$out/libpluto_guard.so" "$root/usr/lib/pluto/libpluto_guard.so"
 install -Dm644 linux/deb/dev.pluto.Browser.desktop "$root/usr/share/applications/dev.pluto.Browser.desktop"
+install -Dm644 linux/deb/dev.pluto.browser.policy "$root/usr/share/polkit-1/actions/dev.pluto.browser.policy"
 install -Dm644 linux/deb/apparmor "$root/etc/apparmor.d/pluto"
 install -Dm644 assets/NOTICES.md "$root/usr/share/doc/pluto/NOTICES.md"
 for size in 48 128 256; do
@@ -35,7 +36,7 @@ Maintainer: Pluto <pluto@localhost>
 Section: web
 Priority: optional
 Depends: $depends
-Recommends: gstreamer1.0-plugins-good, gstreamer1.0-libav, fonts-ubuntu
+Recommends: gnome-keyring | org.freedesktop.secrets, polkitd, pkexec, gstreamer1.0-plugins-good, gstreamer1.0-libav, fonts-ubuntu
 Description: Browser with floating glass islands and Magic Guard built in
  The page fills the window; move the pointer to the top edge for tabs, the
  address and window buttons. Ads and trackers are blocked by Magic Guard.

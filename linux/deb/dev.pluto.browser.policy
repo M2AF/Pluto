@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD polkit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/software/polkit/policyconfig-1.dtd">
+<policyconfig>
+  <vendor>Pluto</vendor>
+  <icon_name>pluto</icon_name>
+  <!-- Nothing here gives rights: it is how Pluto asks whether it is really you. -->
+  <action id="dev.pluto.browser.passwords">
+    <description>Use a password saved in Pluto</description>
+    <message>Pluto wants to make sure that it is you before it uses a saved password.</message>
+    <defaults>
+      <allow_any>auth_self</allow_any>
+      <allow_inactive>auth_self</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

@@ -33,6 +33,12 @@ pub struct Chrome {
     pub guard: gtk::Button,
     pub shield: Icon,
     pub badge: gtk::Label,
+    pub keys: gtk::Button,
+    pub keys_badge: gtk::Label,
+    pub down: gtk::Button,
+    pub down_badge: gtk::Label,
+    pub agent: gtk::Button,
+    pub agent_island: gtk::Box,
     pub minimize: gtk::Button,
     pub maximize: gtk::Button,
     pub maximize_icon: Icon,
@@ -61,14 +67,13 @@ pub struct Chrome {
     pub find_close: gtk::Button,
     pub toast: gtk::Box,
     pub toast_text: gtk::Label,
-    pub toast_show: gtk::Button,
 }
 
 pub fn row_box(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, spacing)
 }
 
-fn column() -> gtk::Box {
+pub fn column() -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, 0)
 }
 
@@ -106,7 +111,7 @@ fn island(children: &[&gtk::Widget]) -> gtk::Box {
     island
 }
 
-fn panel(class: &str) -> gtk::Box {
+pub fn panel(class: &str) -> gtk::Box {
     let panel = column();
     panel.set_css_classes(&["panel", "glass", class]);
     panel.set_halign(gtk::Align::Start);
@@ -115,7 +120,7 @@ fn panel(class: &str) -> gtk::Box {
     panel
 }
 
-fn scroller(list: &gtk::Box, max: i32) -> gtk::ScrolledWindow {
+pub fn scroller(list: &gtk::Box, max: i32) -> gtk::ScrolledWindow {
     gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .propagate_natural_height(true)
@@ -124,7 +129,7 @@ fn scroller(list: &gtk::Box, max: i32) -> gtk::ScrolledWindow {
         .build()
 }
 
-fn switch_row(text: &str) -> (gtk::Box, gtk::Switch) {
+pub fn switch_row(text: &str) -> (gtk::Box, gtk::Switch) {
     let row = row_box(12);
     row.set_height_request(36);
     let text_label = label(text, &[]);
@@ -134,6 +139,64 @@ fn switch_row(text: &str) -> (gtk::Box, gtk::Switch) {
     row.append(&text_label);
     row.append(&switch);
     (row, switch)
+}
+
+/// GTK hides a bare text field from screen readers unless it has a role.
+pub fn text_field() -> gtk::builders::TextBuilder {
+    gtk::Text::builder().accessible_role(gtk::AccessibleRole::TextBox)
+}
+
+/// A line of the user's own words, with what it is for above it.
+pub fn field(name: &str) -> (gtk::Box, gtk::Text) {
+    let text = text_field().css_classes(["field"]).hexpand(true).build();
+    name_for_readers(&text, name);
+    let all = column();
+    all.set_margin_top(10);
+    all.append(&label(name, &["dim", "small"]));
+    all.append(&text);
+    (all, text)
+}
+
+/// Text that says something about what is above it.
+pub fn note(text: &str) -> gtk::Label {
+    let note = label(text, &["dim", "small", "note"]);
+    note.set_ellipsize(pango::EllipsizeMode::None);
+    note.set_wrap(true);
+    note.set_wrap_mode(pango::WrapMode::WordChar);
+    note.set_max_width_chars(36);
+    note
+}
+
+/// Buttons with words, side by side.
+pub fn actions(buttons: &[&gtk::Button]) -> gtk::Box {
+    let row = row_box(6);
+    row.set_homogeneous(true);
+    row.set_margin_top(10);
+    for button in buttons {
+        button.add_css_class("action");
+        row.append(*button);
+    }
+    row
+}
+
+pub fn text_button(text: &str, classes: &[&str]) -> gtk::Button {
+    gtk::Button::builder()
+        .label(text)
+        .css_classes(classes.iter().map(|c| c.to_string()).collect::<Vec<_>>())
+        .build()
+}
+
+/// A small button at the end of a row.
+pub fn row_button(path: &str, name: &str) -> gtk::Button {
+    let (button, _) = button(path, name, name);
+    button.set_css_classes(&["x", "lit"]);
+    button
+}
+
+pub fn empty(list: &gtk::Box) {
+    while let Some(child) = list.first_child() {
+        list.remove(&child);
+    }
 }
 
 mod layout {
@@ -204,6 +267,7 @@ impl Chrome {
     pub fn new() -> Self {
         // ── The bar ─────────────────────────────────────────────────────
         let tab_count = label("1", &["count"]);
+        tab_count.set_valign(gtk::Align::Center);
         let inner = row_box(8);
         inner.append(&Icon::new(icon::TABS));
         inner.append(&label("Tabs", &[]));
@@ -216,14 +280,12 @@ impl Chrome {
         let (new_tab, _) = button(icon::PLUS, "New tab", "New tab (Ctrl+T)");
         let tabs_island = island(&[tabs.upcast_ref()]);
         let new_island = island(&[new_tab.upcast_ref()]);
-        let left = row_box(8);
-        left.append(&tabs_island);
-        left.append(&new_island);
-
         let (back, _) = button(icon::BACK, "Back", "Back (Alt+Left)");
         let (forward, _) = button(icon::FORWARD, "Forward", "Forward (Alt+Right)");
         let (reload, reload_icon) = button(icon::RELOAD, "Reload", "Reload (Ctrl+R)");
         let nav = island(&[back.upcast_ref(), forward.upcast_ref(), reload.upcast_ref()]);
+        let left = row_box(8);
+        left.append(&nav);
 
         let site_icon = row_box(0);
         site_icon.set_width_request(18);
@@ -240,7 +302,7 @@ impl Chrome {
             .hexpand(true)
             .tooltip_text("Edit address (Ctrl+L)")
             .build();
-        let url = gtk::Text::builder()
+        let url = text_field()
             .placeholder_text("Search or enter address")
             .hexpand(true)
             .visible(false)
@@ -263,23 +325,38 @@ impl Chrome {
 
         let (guard, shield) = button(icon::SHIELD, "Magic Guard", "");
         shield.add_css_class("shield");
-        let guard_island = island(&[guard.upcast_ref()]);
-        let badge = gtk::Label::builder()
-            .css_classes(["badge"])
-            .halign(gtk::Align::End)
-            .valign(gtk::Align::Start)
-            .margin_top(3)
-            .margin_end(3)
-            .can_target(false)
-            .visible(false)
-            .build();
-        let guard_with_badge = gtk::Overlay::builder().child(&guard_island).build();
-        guard_with_badge.add_overlay(&badge);
+        let badged = |button: &gtk::Button| {
+            let island = island(&[button.upcast_ref()]);
+            let badge = gtk::Label::builder()
+                .css_classes(["badge"])
+                .halign(gtk::Align::End)
+                .valign(gtk::Align::Start)
+                .margin_top(3)
+                .margin_end(3)
+                .can_target(false)
+                .visible(false)
+                .build();
+            let both = gtk::Overlay::builder().child(&island).build();
+            both.add_overlay(&badge);
+            (island, badge, both)
+        };
+        let (guard_island, badge, guard_with_badge) = badged(&guard);
+        let (keys, _) = button(icon::KEY, "Passwords", "");
+        let (keys_island, keys_badge, keys_with_badge) = badged(&keys);
+        let (down, _) = button(icon::DOWNLOADS, "Downloads", "");
+        let (down_island, down_badge, down_with_badge) = badged(&down);
+        let (agent, _) = button(icon::AGENT, "AI agents", "");
+        let agent_island = island(&[agent.upcast_ref()]);
+        agent_island.set_visible(false);
 
         let center = row_box(8);
-        center.append(&nav);
+        center.append(&new_island);
+        center.append(&tabs_island);
         center.append(&address);
         center.append(&guard_with_badge);
+        center.append(&keys_with_badge);
+        center.append(&down_with_badge);
+        center.append(&agent_island);
 
         let (minimize, _) = button(icon::MINIMIZE, "Minimize", "");
         let (maximize, maximize_icon) = button(icon::MAXIMIZE, "Maximize", "");
@@ -300,7 +377,6 @@ impl Chrome {
 
         // ── Tabs ────────────────────────────────────────────────────────
         let tabs_panel = panel("tabs");
-        tabs_panel.set_margin_start(EDGE);
         tabs_panel.set_width_request(340);
         let tab_list = column();
         tabs_panel.append(&scroller(&tab_list, 456));
@@ -382,7 +458,7 @@ impl Chrome {
         find_panel.set_orientation(gtk::Orientation::Horizontal);
         find_panel.set_halign(gtk::Align::End);
         find_panel.set_margin_end(EDGE);
-        let find_text = gtk::Text::builder()
+        let find_text = text_field()
             .placeholder_text("Find on page")
             .width_chars(24)
             .build();
@@ -405,12 +481,7 @@ impl Chrome {
         toast.set_margin_bottom(20);
         let toast_text = label("", &[]);
         toast_text.set_max_width_chars(60);
-        let toast_show = gtk::Button::builder()
-            .label("Show")
-            .css_classes(["label"])
-            .build();
         toast.append(&toast_text);
-        toast.append(&toast_show);
 
         let nub = row_box(0);
         nub.set_css_classes(&["glass", "nub"]);
@@ -424,6 +495,9 @@ impl Chrome {
             &nav,
             &address,
             &guard_island,
+            &keys_island,
+            &down_island,
+            &agent_island,
             &window,
         ]
         .map(|w| w.clone().upcast())
@@ -449,6 +523,12 @@ impl Chrome {
             guard,
             shield,
             badge,
+            keys,
+            keys_badge,
+            down,
+            down_badge,
+            agent,
+            agent_island,
             minimize,
             maximize,
             maximize_icon,
@@ -475,7 +555,6 @@ impl Chrome {
             find_close,
             toast,
             toast_text,
-            toast_show,
         }
     }
 }

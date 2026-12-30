@@ -27,6 +27,9 @@
   <symbol id="i-folder" viewBox="0 0 16 16"><path d="M2.5 12.5v-9h4l1.5 2h5.5v7Z"/></symbol>
   <symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.5h5L12 5.5v8H4ZM9 2.5v3h3"/></symbol>
   <symbol id="i-gear" viewBox="0 0 16 16"><path d="M2.5 5h6M12 5h1.5M2.5 11H4M7.5 11h6"/><circle cx="10.2" cy="5" r="1.7"/><circle cx="5.8" cy="11" r="1.7"/></symbol>
+  <symbol id="i-agent" viewBox="0 0 16 16"><path d="M3 2.5 13 7 8.8 8.8 7 13Z"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 4v8M10.5 4v8"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M5.5 3.5 12 8l-6.5 4.5Z"/></symbol>
   <symbol id="i-check" viewBox="0 0 16 16"><path d="m3 8.5 3.5 3.5L13 4.5"/></symbol>
 </svg>
 
@@ -34,21 +37,21 @@
 
 <header id="bar">
   <div class="side left">
-    <div class="island glass" data-glass="tabs" data-drag>
-      <button id="tabs" class="label" aria-haspopup="true" aria-expanded="false" aria-controls="tabs-panel">
-        <svg><use href="#i-tabs"/></svg><span>Tabs</span><b id="tab-count">1</b><i id="update-dot" hidden></i>
-      </button>
-    </div>
-    <div class="island glass round" data-glass="new" data-drag>
-      <button id="new" aria-label="New tab" title="New tab (Ctrl+T)"><svg><use href="#i-plus"/></svg></button>
-    </div>
-  </div>
-
-  <div class="center">
     <div class="island glass nav" data-glass="nav" data-drag>
       <button id="back" aria-label="Back" title="Back (Alt+Left)"><svg><use href="#i-back"/></svg></button>
       <button id="fwd" aria-label="Forward" title="Forward (Alt+Right)"><svg><use href="#i-fwd"/></svg></button>
       <button id="reload" aria-label="Reload" title="Reload (Ctrl+R)"><svg><use href="#i-reload"/></svg></button>
+    </div>
+  </div>
+
+  <div class="center">
+    <div class="island glass round" data-glass="new" data-drag>
+      <button id="new" aria-label="New tab" title="New tab (Ctrl+T)"><svg><use href="#i-plus"/></svg></button>
+    </div>
+    <div class="island glass" data-glass="tabs" data-drag>
+      <button id="tabs" class="label" aria-haspopup="true" aria-expanded="false" aria-controls="tabs-panel">
+        <svg><use href="#i-tabs"/></svg><span>Tabs</span><b id="tab-count">1</b><i id="update-dot" hidden></i>
+      </button>
     </div>
     <form id="address" class="island glass" data-glass="address" data-drag autocomplete="off">
       <span id="favicon" aria-hidden="true"></span>
@@ -77,6 +80,11 @@
         <svg><use href="#i-down"/></svg><b id="down-count" hidden></b>
       </button>
     </div>
+    <div id="agent-island" class="island glass round" data-glass="agent" data-drag hidden>
+      <button id="agent" aria-label="AI agents" aria-haspopup="true" aria-expanded="false" aria-controls="agent-panel">
+        <svg><use href="#i-agent"/></svg>
+      </button>
+    </div>
   </div>
 
   <div class="side right">
@@ -93,6 +101,7 @@
   <button id="update" class="quiet"></button>
   <p id="update-note" class="note" role="status"></p>
   <button id="be-default" class="quiet" hidden>Make Pluto the default browser</button>
+  <button id="allow-agents" class="quiet" hidden>Let AI agents use Pluto</button>
 </section>
 
 <section id="suggest-panel" class="panel glass" data-glass="suggest-panel" aria-label="Suggestions">
@@ -198,7 +207,33 @@
   </div>
 </section>
 
-<section id="card" class="glass" data-glass="card" role="status" aria-label="Update">
+<section id="agent-panel" class="panel glass" data-glass="agent-panel" aria-label="AI agents">
+  <label class="switch-row"><span>AI agents may use Pluto</span><input id="agent-on" type="checkbox" role="switch"></label>
+  <label class="switch-row"><span>Share this tab with them</span><input id="agent-share" type="checkbox" role="switch"></label>
+  <p id="agent-note" class="note"></p>
+  <div id="agent-sites">
+    <h2>Always allowed</h2>
+    <ul id="agent-list"></ul>
+  </div>
+  <button id="agent-resume" class="quiet" hidden>Let stopped agents continue</button>
+  <div class="actions">
+    <button id="agent-claude">Copy for Claude</button>
+    <button id="agent-codex">Copy for Codex</button>
+  </div>
+  <button id="agent-folder" class="quiet">Activity log and saved tasks</button>
+</section>
+
+<section id="agent-card" class="card glass" data-glass="agent-card" role="status" aria-label="AI agent">
+  <i id="agent-dot"></i>
+  <span id="agent-text"></span>
+  <button id="agent-yes" class="go"></button>
+  <button id="agent-always">Always</button>
+  <button id="agent-show">Take over</button>
+  <button id="agent-pause" class="square"><svg><use href="#i-pause"/></svg></button>
+  <button id="agent-no"></button>
+</section>
+
+<section id="card" class="card glass" data-glass="card" role="status" aria-label="Update">
   <span id="card-text"></span>
   <button id="card-go" class="go"></button>
   <button id="card-later">Later</button>

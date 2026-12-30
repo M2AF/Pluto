@@ -1,9 +1,11 @@
 // Notices logins being typed, so Pluto can offer to save them. It only ever
 // sends: nothing from the vault reaches a page except through page-fill.js.
 if (window.top !== window || !/^https?:$/.test(location.protocol)) return
-const bridge = window.chrome?.webview
+const bridge = window.chrome?.webview ?? window.webkit?.messageHandlers?.pluto
 if (!bridge) return
-const post = bridge.postMessage.bind(bridge)
+const send = bridge.postMessage.bind(bridge)
+// WebKitGTK does not say which page a message is from.
+const post = message => send({ ...message, origin: location.origin })
 let last = null
 let checks = 0
 

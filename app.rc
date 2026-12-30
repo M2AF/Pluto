@@ -4,16 +4,24 @@
 1 VERSIONINFO
 FILEVERSION 0,2,0,0
 PRODUCTVERSION 0,2,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
 {
   BLOCK "StringFileInfo"
   {
     BLOCK "040904b0"
     {
-      VALUE "FileDescription", "Pluto"
-      VALUE "ProductName", "Pluto"
+      VALUE "CompanyName", "ManCave Prod."
+      VALUE "FileDescription", "Pluto Web Browser"
       VALUE "FileVersion", "0.2.0"
-      VALUE "ProductVersion", "0.2.0"
+      VALUE "InternalName", "Pluto"
+      VALUE "LegalCopyright", "Copyright (c) 2026 ManCave Prod."
       VALUE "OriginalFilename", "Pluto.exe"
+      VALUE "ProductName", "Pluto"
+      VALUE "ProductVersion", "0.2.0"
     }
   }
   BLOCK "VarFileInfo"

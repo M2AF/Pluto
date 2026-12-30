@@ -215,7 +215,7 @@ pub fn verify_user(hwnd: HWND, passed: &Arc<AtomicBool>, message: u32) -> Result
         let ask: IAsyncOperation<UserConsentVerificationResult> = interop
             .RequestVerificationForWindowAsync(
                 hwnd,
-                &HSTRING::from("Pluto needs to know it's you before showing a password."),
+                &HSTRING::from("Pluto needs to know it's you before using a password."),
             )?;
         ask.when(move |answer| {
             let ok = matches!(
@@ -271,6 +271,20 @@ impl Drop for OpenedClipboard {
     }
 }
 
+pub fn copy_text(hwnd: HWND, text: &str) -> Result<()> {
+    let clipboard = OpenedClipboard::new(hwnd)?;
+    // SAFETY: the clipboard is open.
+    unsafe { EmptyClipboard()? };
+    clipboard.put(u32::from(CF_UNICODETEXT.0), &wide(text))
+}
+
+fn wide(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain([0])
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
 /// Copy a password, kept out of clipboard history and cloud sync. Returns the
 /// clipboard's change counter, for [`clear_secret`].
 pub fn copy_secret(hwnd: HWND, secret: &str) -> Result<u32> {
@@ -286,12 +300,7 @@ pub fn copy_secret(hwnd: HWND, secret: &str) -> Result<u32> {
             clipboard.put(RegisterClipboardFormatW(name), &0u32.to_le_bytes())?;
         }
     }
-    let wide: Vec<u8> = secret
-        .encode_utf16()
-        .chain([0])
-        .flat_map(u16::to_le_bytes)
-        .collect();
-    clipboard.put(u32::from(CF_UNICODETEXT.0), &wide)?;
+    clipboard.put(u32::from(CF_UNICODETEXT.0), &wide(secret))?;
     drop(clipboard);
     // SAFETY: no preconditions.
     Ok(unsafe { GetClipboardSequenceNumber() })

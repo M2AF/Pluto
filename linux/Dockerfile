@@ -12,4 +12,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ENV RUSTUP_HOME=/opt/rust CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal -c clippy -c rustfmt \
  && chmod -R a+rwX /opt/rust /opt/cargo
+# For the tests: a keyring, and finding buttons by name as a screen reader does.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gnome-keyring at-spi2-core python3-gi gir1.2-atspi-2.0 \
+ && rm -rf /var/lib/apt/lists/*
 WORKDIR /src

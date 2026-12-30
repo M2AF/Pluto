@@ -20,6 +20,16 @@ pub const GLOBE: &str = "M13.5 8A5.5 5.5 0 1 1 2.5 8A5.5 5.5 0 1 1 13.5 8M2.5 8h
 pub const SHIELD: &str = "M8 1.7l5 2.1v3.4c0 3.4-2.1 5.9-5 6.8c-2.9-.9-5-3.4-5-6.8V3.8L8 1.7z";
 pub const UP: &str = "M3 10l5-5l5 5";
 pub const DOWN: &str = "M3 6l5 5l5-5";
+pub const KEY: &str = "M8.5 10.5A3 3 0 1 1 2.5 10.5A3 3 0 1 1 8.5 10.5M7.7 8.3l5.8-5.8M11 5l2 2";
+pub const DOWNLOADS: &str = "M8 2.5v7M5 7l3 3l3-3M3 13h10";
+pub const FOLDER: &str = "M2.5 12.5v-9h4l1.5 2h5.5v7z";
+pub const FILE: &str = "M4 2.5h5L12 5.5v8h-8zM9 2.5v3h3";
+pub const AGENT: &str = "M3 2.5L13 7L8.8 8.8L7 13z";
+pub const PAUSE: &str = "M5.5 4v8M10.5 4v8";
+pub const PLAY: &str = "M5.5 3.5L12 8l-6.5 4.5z";
+pub const COPY: &str = "M7 5.5h5a1.5 1.5 0 0 1 1.5 1.5v5a1.5 1.5 0 0 1-1.5 1.5h-5a1.5 1.5 0 0 1-1.5-1.5v-5a1.5 1.5 0 0 1 1.5-1.5zM3 10.5v-7a1 1 0 0 1 1-1h7";
+pub const EYE: &str = "M1.5 8S4 3.5 8 3.5S14.5 8 14.5 8S12 12.5 8 12.5S1.5 8 1.5 8zM10 8A2 2 0 1 1 6 8A2 2 0 1 1 10 8";
+pub const CHECK: &str = "M3 8.5l3.5 3.5L13 4.5";
 
 mod imp {
     use super::*;

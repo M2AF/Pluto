@@ -32,8 +32,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{
-    App, Tab, TIMER_CLIPBOARD, TIMER_DOWNLOADS, TIMER_GUARD, TIMER_SLEEP, TIMER_UPDATE,
-    WM_COMMANDS, WM_EXTENSIONS, WM_STATE, WM_UPDATE, WM_VERIFIED,
+    App, Tab, TIMER_AGENT, TIMER_CLIPBOARD, TIMER_DOWNLOADS, TIMER_GUARD, TIMER_SLEEP,
+    TIMER_UPDATE, WM_AGENT, WM_COMMANDS, WM_EXTENSIONS, WM_STATE, WM_UPDATE, WM_VERIFIED,
 };
 use crate::glass::Glass;
 use crate::store::Store;
@@ -169,6 +169,17 @@ pub fn client_size(hwnd: HWND) -> (i32, i32) {
 pub fn is_maximized(hwnd: HWND) -> bool {
     // SAFETY: no preconditions.
     unsafe { IsZoomed(hwnd).as_bool() }
+}
+
+/// Posts `message` to the window, from any thread.
+pub fn nudge(hwnd: HWND, message: u32) -> impl Fn() + Send + Sync + 'static {
+    let window = hwnd.0 as isize;
+    move || {
+        // SAFETY: posting is thread-safe and tolerates a closed window.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(window as _)), message, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 pub fn is_minimized(hwnd: HWND) -> bool {
@@ -626,6 +637,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
                 app.extension_work();
                 return LRESULT(0);
             }
+            WM_AGENT => {
+                app.agent_events();
+                return LRESULT(0);
+            }
             WM_UPDATE => {
                 app.send_update();
                 return LRESULT(0);
@@ -636,6 +651,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRES
             }
             WM_TIMER if wp.0 == TIMER_CLIPBOARD => {
                 app.clear_clipboard();
+                return LRESULT(0);
+            }
+            WM_TIMER if wp.0 == TIMER_AGENT => {
+                app.agent_timer();
                 return LRESULT(0);
             }
             WM_TIMER if wp.0 == TIMER_GUARD => {

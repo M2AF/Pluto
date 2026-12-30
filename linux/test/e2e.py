@@ -153,9 +153,9 @@ def group_guard():
     ok("a popup nobody clicked for is blocked")
 
     app.reveal()
-    mouse(978, 30, 1.3)
+    mouse(884, 30, 1.3)
     shot("guard")
-    click(964, 140)  # Protection for this site
+    click(870, 140)  # Protection for this site
     until("exception saved", lambda: app.saved().get("siteExceptions") == ["127.0.0.1"])
     keys("ctrl+r")  # xdotool on 26.04 turns F5 into Alt+F5
     try:
@@ -164,8 +164,8 @@ def group_guard():
         raise AssertionError(f"ads still held back: {seen}")
     ok("the site switch lets everything through and is saved")
     app.reveal()
-    mouse(978, 30, 1.3)
-    click(964, 140)
+    mouse(884, 30, 1.3)
+    click(870, 140)
     until("exception removed", lambda: app.saved().get("siteExceptions") == [])
     seen.clear()
     keys("ctrl+r")  # xdotool on 26.04 turns F5 into Alt+F5
@@ -242,9 +242,9 @@ def group_tabs():
     until("recent site", lambda: app.title() == "Two - Pluto")
     ok("a new tab is ready to type in and suggests recent sites")
     app.reveal()
-    mouse(60, 30, 1.3)
+    mouse(373, 30, 1.3)
     shot("tabs")
-    click(150, 85)  # first row
+    click(468, 85)  # first row
     until("picked tab", lambda: app.title() == "Home - Pluto")
     ok("tabs can be picked from the dropdown")
     recents = [r["title"] for r in app.saved("recents.json")]
@@ -286,7 +286,7 @@ def group_window():
     moved = drag(755)
     assert moved[0] > 30 and moved[1] > 25, moved
     ok("dragging a gap in the strip moves the window")
-    for x in (60, 190):  # the Tabs button, then Back, which is disabled
+    for x in (220, 30):  # the Tabs button, then Back, which is disabled
         moved = drag(x)
         assert moved[0] > 30 and moved[1] > 25, (x, moved)
     ok("so does dragging an island, even by a disabled button")
@@ -302,8 +302,8 @@ def group_window():
 
     seen.clear()
     app.reveal()
-    mouse(60, 30, 1.3)
-    click(312, 135)  # Always show the bar
+    mouse(373, 30, 1.3)
+    click(630, 135)  # Always show the bar
     until("saved", lambda: app.saved().get("alwaysShowBar") is True)
     until("page moves below", lambda: any(p.startswith("/log/size?h=") and int(p.split("=")[1]) <= H - 58 for p in seen))
     mouse(640, 600, 1.4)

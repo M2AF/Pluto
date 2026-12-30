@@ -7,11 +7,15 @@ mod app;
 mod extensions;
 mod glass;
 mod guard;
+mod mcp;
 mod net;
+mod pipe;
 mod popup;
+mod release;
 mod start;
 mod store;
 mod system;
+mod task;
 mod update;
 mod vault;
 mod view;
@@ -100,6 +104,9 @@ pub fn fatal(what: &str, error: &windows::core::Error) {
 }
 
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("--mcp") {
+        return mcp::run(&data_dir());
+    }
     if let Err(e) = run() {
         fatal("Pluto could not start.", &e);
         std::process::exit(1);

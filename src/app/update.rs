@@ -172,7 +172,9 @@ impl App {
         if !matches!(self.updater.get(), Stage::Ready(_)) {
             return;
         }
-        let tabs = self.tabs.borrow().clone();
+        // Agents' tabs belong to another profile, and to work that ends here.
+        let mut tabs = self.tabs.borrow().clone();
+        tabs.retain(|t| !t.agent.own);
         if self.is_downloading() || tabs.iter().any(|t| t.edited.get()) {
             let text = "Something you typed into a page, or a download that is still running, \
                         will be lost.\n\nRestart Pluto now?";

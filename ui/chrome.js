@@ -55,6 +55,7 @@ function show() {
   clearTimeout(hideTimer)
   if (state.fullscreen === 'page') return
   root.classList.add('shown')
+  drawAgentCard()
   trackGlass()
 }
 function hideSoon(delay = 550) {
@@ -62,11 +63,12 @@ function hideSoon(delay = 550) {
   hideTimer = setTimeout(() => {
     if (pinned()) return
     root.classList.remove('shown')
+    drawAgentCard()
     trackGlass()
   }, delay)
 }
 
-const PANELS = { tabs: 'tabs-panel', guard: 'guard-panel', suggest: 'suggest-panel', keys: 'keys-panel', ext: 'ext-panel', down: 'down-panel' }
+const PANELS = { tabs: 'tabs-panel', guard: 'guard-panel', suggest: 'suggest-panel', keys: 'keys-panel', ext: 'ext-panel', down: 'down-panel', agent: 'agent-panel' }
 function setPanel(name) {
   if (openPanel === name) return
   if (openPanel === 'keys') leaveKeys()
@@ -76,24 +78,27 @@ function setPanel(name) {
   if (name === 'ext') { extNote = ''; showOthers(false); send({ t: 'extensions' }) }
   for (const [key, id] of Object.entries(PANELS)) {
     $(id).classList.toggle('open', key === name)
-    $({ tabs: 'tabs', guard: 'guard', suggest: 'url', keys: 'keys', ext: 'ext', down: 'down' }[key]).setAttribute('aria-expanded', String(key === name))
+    $({ tabs: 'tabs', guard: 'guard', suggest: 'url', keys: 'keys', ext: 'ext', down: 'down', agent: 'agent' }[key]).setAttribute('aria-expanded', String(key === name))
   }
   if (name === 'down') { finished = 0; send({ t: 'downloads' }) }
   if (name) { show(); placePanels() }
+  drawAgentCard()
   drawCard()
   trackGlass()
 }
 function placePanels() {
   const a = $('address').getBoundingClientRect()
   Object.assign($('suggest-panel').style, { left: `${a.left}px`, width: `${a.width}px` })
-  for (const [name, width] of [['guard', 296], ['keys', 340], ['ext', 340], ['down', 340]]) {
+  const t = $('tabs').getBoundingClientRect()
+  $('tabs-panel').style.left = `${Math.max(10, Math.min(innerWidth - 350, t.left - 4))}px`
+  for (const [name, width] of [['guard', 296], ['keys', 340], ['ext', 340], ['down', 340], ['agent', 296]]) {
     const b = $(name).getBoundingClientRect()
     $(PANELS[name]).style.left = `${Math.max(10, Math.min(innerWidth - width - 10, b.right + 4 - width))}px`
   }
 }
 
 // Hovering an island opens its dropdown; leaving both closes it.
-for (const name of ['tabs', 'guard', 'keys', 'ext', 'down']) {
+for (const name of ['tabs', 'guard', 'keys', 'ext', 'down', 'agent']) {
   const button = $(name)
   const panel = $(PANELS[name])
   button.addEventListener('mouseenter', () => {
@@ -117,6 +122,7 @@ function startEditing() {
   send({ t: 'editing', on: true })
   root.classList.add('editing')
   show()
+  drawAgentCard()
   drawCard()
   $('url').value = active()?.url ?? ''
   $('url').focus()
@@ -129,6 +135,7 @@ function stopEditing() {
   editing = false
   send({ t: 'editing', on: false })
   root.classList.remove('editing')
+  drawAgentCard()
   drawCard()
   $('url').blur()
   if (openPanel === 'suggest') setPanel(null)
@@ -516,7 +523,7 @@ function drawCard() {
     ready: [`Pluto ${version} is ready`, 'Restart', 'restart'],
     failed: version ? [note, 'Try again', 'download-update'] : [],
   }[stage] ?? []
-  $('card').classList.toggle('open', !!message && !later && !openPanel && !editing && !state.fullscreen)
+  $('card').classList.toggle('open', !!message && !later && !openPanel && !editing && !state.fullscreen && !$('agent-card').classList.contains('open'))
   if (message) $('card-text').textContent = message
   $('card-go').hidden = !action
   $('card-go').textContent = action ?? ''
@@ -526,6 +533,94 @@ function drawCard() {
   trackGlass()
 }
 $('card-later').addEventListener('click', () => { later = true; drawCard() })
+
+// ── AI agents ───────────────────────────────────────────────────────────
+// Off, this is one line under Tabs. On, it is an island; and a card, only while
+// an agent works on the page in view or needs an answer.
+let agents = { on: false }
+let showAgents = false // just switched on: open the panel once it is so
+let asked = 0 // the question on the card
+let askedAt = 0
+function drawAgents() {
+  agents = state.agents ?? { on: false }
+  $('allow-agents').hidden = agents.on || !state.agents // not in the Linux app yet
+  $('agent-island').hidden = !agents.on
+  if (!agents.on && openPanel === 'agent') setPanel(null)
+  $('agent-on').checked = agents.on
+  $('agent-share').checked = !!agents.shared
+  $('agent-share').disabled = !agents.shareable
+  $('agent-note').textContent = active()?.agent ? 'This tab belongs to an agent. It has its own cookies and logins.'
+    : agents.shared ? 'Agents can read this tab, signed in as you, while it stays on this site. They ask before doing more.'
+      : 'They work in tabs of their own, without your logins, and ask before acting on a site.'
+  $('agent-sites').hidden = !agents.sites?.length
+  $('agent-list').replaceChildren(...(agents.sites ?? []).map(s => {
+    const li = document.createElement('li')
+    li.className = 'row'
+    li.append(text(s.host, s.level === 'debug' ? 'act and debug' : 'act'), keyButton('x', `Stop allowing ${s.host}`, () => send({ t: 'forget-agent-site', host: s.host })))
+    return li
+  }))
+  $('agent-resume').hidden = !agents.stopped
+  if (agents.on && showAgents) { showAgents = false; setPanel('agent') }
+  drawAgentCard()
+}
+function drawAgentCard() {
+  const c = agents.on ? agents.card : null
+  root.classList.toggle('agents', !!c)
+  const asks = !!c && c.kind !== 'doing'
+  // A page may not hide a question, but other panels and typing come first.
+  const wanted = !!c && !openPanel && !editing && state.fullscreen !== 'page'
+    && (asks || c.paused || c.here || root.classList.contains('shown'))
+  $('agent-card').classList.toggle('open', wanted)
+  $('agent-card').classList.toggle('working', !!c && !asks && !c.paused)
+  if (!c) { asked = 0; trackGlass(); return }
+  if (asks && c.id !== asked) askedAt = performance.now()
+  asked = asks ? c.id : 0
+  const line = asks ? c.text : c.paused ? 'Paused. The page is yours.' : `${c.who}: ${c.text}`
+  $('agent-text').replaceChildren(line)
+  $('agent-text').title = line
+  if (c.note) $('agent-text').append(Object.assign(document.createElement('small'), { textContent: c.note }))
+  // Asked about a page that is not in view: look first.
+  const yes = asks ? (c.kind === 'hand' ? (c.here ? 'Done' : '') : c.kind === 'dialog' ? 'OK' : 'Allow') : ''
+  $('agent-yes').hidden = !yes
+  $('agent-yes').textContent = yes
+  $('agent-always').hidden = !c.always
+  $('agent-show').hidden = c.here
+  $('agent-show').textContent = asks ? 'Show' : 'Take over'
+  $('agent-show').classList.toggle('go', c.kind === 'hand')
+  $('agent-pause').hidden = asks
+  $('agent-pause').title = c.paused ? 'Let it continue' : 'Pause'
+  $('agent-pause').setAttribute('aria-label', $('agent-pause').title)
+  $('agent-pause').querySelector('use').setAttribute('href', c.paused ? '#i-play' : '#i-pause')
+  $('agent-no').textContent = asks ? (c.kind === 'dialog' ? 'Cancel' : 'No') : 'Stop'
+  trackGlass()
+}
+const settleAsk = answer => {
+  // A question that appears under a click already on its way was not read.
+  if (asked && performance.now() - askedAt > 600) send({ t: 'answer-agent', id: asked, answer })
+}
+$('agent-yes').addEventListener('click', () => settleAsk('yes'))
+$('agent-always').addEventListener('click', () => settleAsk('always'))
+$('agent-no').addEventListener('click', () => { if (asked) settleAsk('no'); else send({ t: 'stop-agents' }) })
+$('agent-pause').addEventListener('click', () => send({ t: 'pause-agents', on: !agents.card?.paused }))
+$('agent-show').addEventListener('click', () => {
+  if (!asked) send({ t: 'pause-agents', on: true })
+  send({ t: 'show-agent-tab' })
+})
+$('allow-agents').addEventListener('click', () => { showAgents = true; send({ t: 'allow-agents', on: true }) })
+$('agent-on').addEventListener('change', () => send({ t: 'allow-agents', on: $('agent-on').checked }))
+$('agent-share').addEventListener('change', () => send({ t: 'share-tab', on: $('agent-share').checked }))
+$('agent-resume').addEventListener('click', () => send({ t: 'resume-agents' }))
+$('agent-folder').addEventListener('click', () => { setPanel(null); send({ t: 'agents-folder' }) })
+for (const program of ['claude', 'codex']) {
+  const button = $(`agent-${program}`)
+  const label = button.textContent
+  button.title = 'Copies a command to run once in a terminal'
+  button.addEventListener('click', () => {
+    send({ t: 'copy-agent-setup', program })
+    button.textContent = 'Copied'
+    setTimeout(() => { button.textContent = label }, 1500)
+  })
+}
 
 // ── Buttons ─────────────────────────────────────────────────────────────
 const on = (id, fn) => $(id).addEventListener('click', fn)
@@ -580,7 +675,13 @@ function drawTabs() {
     x.setAttribute('aria-label', `Close ${t.title || 'tab'}`)
     x.append(icon('x'))
     x.addEventListener('click', () => send({ t: 'close', id: t.id }))
-    li.append(siteIcon(t), pick, x)
+    li.append(siteIcon(t), pick)
+    if (t.agent) {
+      const mark = icon('agent')
+      mark.classList.add('mark')
+      li.append(mark)
+    }
+    li.append(x)
     return li
   }))
   list.scrollTop = scroll
@@ -626,6 +727,7 @@ function draw() {
   drawTabs()
   drawKeys()
   drawExtensions()
+  drawAgents()
   drawCard()
 }
 
@@ -711,6 +813,8 @@ new ResizeObserver(trackGlass).observe($('guard-panel'))
 new ResizeObserver(trackGlass).observe($('keys-panel'))
 new ResizeObserver(trackGlass).observe($('ext-panel'))
 new ResizeObserver(trackGlass).observe($('down-panel'))
+new ResizeObserver(trackGlass).observe($('agent-panel'))
+new ResizeObserver(trackGlass).observe($('agent-card'))
 new ResizeObserver(trackGlass).observe($('card'))
 
 send({ t: 'ready' })

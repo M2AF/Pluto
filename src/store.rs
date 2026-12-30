@@ -21,12 +21,18 @@ pub struct Settings {
     /// Keep the islands on screen, above the page (Linux build only so far).
     pub always_show_bar: bool,
     /// Minutes before a tab out of sight goes to sleep; 0 for never (Windows
-    /// build only so far).
+    /// build only).
     pub sleep_after_minutes: f64,
     /// Minutes before its page is closed, to load again when shown; 0 for never.
     pub discard_after_minutes: f64,
-    /// Ask GitHub for a newer Pluto now and then (Windows build only so far).
+    /// Ask GitHub for a newer Pluto now and then.
     pub check_for_updates: bool,
+    /// Let AI agents use the browser through `pluto --mcp`.
+    pub allow_agents: bool,
+    /// Let the program an agent runs in put Pluto's questions to its user and pass
+    /// on the answer. For a Pluto whose screen the agent itself controls; anywhere
+    /// else it would only be a way around the question, so there is no switch.
+    pub agents_ask_in_app: bool,
 }
 
 impl Default for Settings {
@@ -39,6 +45,8 @@ impl Default for Settings {
             sleep_after_minutes: 5.0,
             discard_after_minutes: 60.0,
             check_for_updates: true,
+            allow_agents: false,
+            agents_ask_in_app: false,
         }
     }
 }
@@ -57,6 +65,10 @@ impl Store {
     pub fn new(dir: PathBuf) -> std::io::Result<Self> {
         fs::create_dir_all(&dir)?;
         Ok(Self { dir })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     pub fn webview_dir(&self) -> PathBuf {

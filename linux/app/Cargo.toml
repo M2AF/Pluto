@@ -1,6 +1,6 @@
 [package]
 name = "pluto-linux"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Pluto for Linux, on GTK and WebKitGTK"
 publish = false
@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 adblock = { version = "=0.13.2", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+# Which hosts share an owner; adblock already brings it in.
+psl = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 url = "2"

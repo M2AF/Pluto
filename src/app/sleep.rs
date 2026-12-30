@@ -20,7 +20,7 @@ use windows::core::{Interface, Result};
 use windows::Win32::UI::WindowsAndMessaging::SetTimer;
 use windows::UI::Composition::ContainerVisual;
 
-use super::{logins, App, Cmd, Tab, TIMER_SLEEP};
+use super::{agent, logins, App, Cmd, Tab, TIMER_SLEEP};
 use crate::view::{flag, text, View};
 use crate::window;
 
@@ -46,6 +46,8 @@ impl Tab {
     fn idle_for(&self) -> Option<Duration> {
         let hidden = self.hidden_since.get()?;
         let since = self.last_sound.get().map_or(hidden, |s| s.max(hidden));
+        // Nor may an agent find its page asleep between two steps.
+        let since = self.agent.last_used().map_or(since, |u| u.max(since));
         Some(since.elapsed())
     }
 
@@ -68,6 +70,7 @@ impl Tab {
         // SAFETY: a COM call on the UI thread with a valid out-pointer.
         unsafe {
             self.loading.get()
+                || self.agent.in_use()
                 || self.downloading()
                 || self
                     .view
@@ -227,16 +230,19 @@ impl App {
         self.changed();
     }
 
-    /// Give a discarded tab a new webview, in the same place, and show it.
-    pub(super) fn revive(self: &Rc<Self>, old: &Rc<Tab>) {
-        self.reviving.set(Some(old.id));
+    /// Give a discarded tab a new webview, in the same place. `show` it too.
+    pub(super) fn revive(self: &Rc<Self>, old: &Rc<Tab>, show: bool) {
+        if show {
+            self.reviving.set(Some(old.id));
+        }
         if old.reopening.replace(true) {
             return;
         }
         let Some(env) = self.env.get() else { return };
         let result = self.glass.new_page().and_then(|visual| {
             let (app, old, page) = (self.clone(), old.clone(), visual.clone());
-            logins::create_page(env, self.hwnd, &visual, move |view| {
+            let profile = old.agent.own.then_some(agent::engine::PROFILE);
+            logins::create_page(env, self.hwnd, profile, &visual, move |view| {
                 old.reopening.set(false);
                 let revived = view.and_then(|v| app.replace_tab(&old, v, page.clone()));
                 match revived {
@@ -270,13 +276,15 @@ impl App {
             return Ok(false);
         }
         let url = old.url.borrow().clone();
-        let tab = self.make_tab(old.id, view, visual, &url)?;
+        let tab = self.make_tab(old.id, view, visual, &url, old.agent.own)?;
+        tab.agent.carry_over(&old.agent);
         tab.title.replace(old.title.borrow().clone());
         tab.favicon.replace(old.favicon.borrow().clone());
         tab.blocked_tab.set(old.blocked_tab.get());
         if let Some(slot) = self.tabs.borrow_mut().iter_mut().find(|t| t.id == old.id) {
             *slot = tab.clone();
         }
+        tab.loading.set(true);
         tab.view.navigate(&url);
         // Another tab may have been picked while this one was being made.
         if self.reviving.get() == Some(tab.id) {

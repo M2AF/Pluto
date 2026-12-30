@@ -377,7 +377,7 @@ impl App {
         self.shell_open(Path::new("shell:Downloads"));
     }
 
-    fn shell_open(&self, what: &Path) -> bool {
+    pub(super) fn shell_open(&self, what: &Path) -> bool {
         // SAFETY: strings outlive the call.
         let result = unsafe {
             ShellExecuteW(

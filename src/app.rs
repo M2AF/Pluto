@@ -5,6 +5,7 @@
 //! Work that would destroy the caller (closing a tab from its own event) or
 //! open a modal loop is queued as a [`Cmd`] and run from the message pump.
 
+mod agent;
 mod downloads;
 mod extensions;
 mod logins;
@@ -52,11 +53,13 @@ pub const WM_STATE: u32 = WM_APP + 2;
 pub const WM_VERIFIED: u32 = WM_APP + 3;
 pub const WM_EXTENSIONS: u32 = WM_APP + 4;
 pub const WM_UPDATE: u32 = WM_APP + 5;
+pub const WM_AGENT: u32 = WM_APP + 6;
 pub const TIMER_GUARD: usize = 1;
 pub const TIMER_CLIPBOARD: usize = 2;
 pub const TIMER_SLEEP: usize = 3;
 pub const TIMER_UPDATE: usize = 4;
 pub const TIMER_DOWNLOADS: usize = 5;
+pub const TIMER_AGENT: usize = 6;
 
 // `.invalid` is reserved (RFC 2606): these can never resolve to a real site.
 const UI_ORIGIN: &str = "https://ui.pluto.invalid/";
@@ -145,6 +148,7 @@ pub struct Tab {
     discarded: Cell<bool>,
     /// A new webview for it is on its way.
     reopening: Cell<bool>,
+    pub agent: agent::TabState,
 }
 
 #[derive(Deserialize)]
@@ -213,6 +217,29 @@ enum UiMsg {
     DownloadUpdate,
     Restart,
     Downloads,
+    AllowAgents {
+        on: bool,
+    },
+    AnswerAgent {
+        id: u32,
+        answer: agent::Answer,
+    },
+    PauseAgents {
+        on: bool,
+    },
+    StopAgents,
+    ResumeAgents,
+    ShowAgentTab,
+    ShareTab {
+        on: bool,
+    },
+    ForgetAgentSite {
+        host: String,
+    },
+    CopyAgentSetup {
+        program: String,
+    },
+    AgentsFolder,
     OpenDownload {
         id: u32,
     },
@@ -300,6 +327,7 @@ pub struct App {
     extensions: RefCell<Vec<Installed>>,
     records: RefCell<Records>,
     popup: RefCell<Option<Rc<Popup>>>,
+    extensions_started: Cell<bool>,
     downloading: Cell<bool>,
     work: Arc<Mutex<Vec<Work>>>,
     updater: update::Updater,
@@ -311,6 +339,7 @@ pub struct App {
     finishing: RefCell<Vec<Rc<Tab>>>,
     /// The engine's own list was asked for.
     reviewing: Cell<bool>,
+    agents: agent::Agents,
 }
 
 impl App {
@@ -354,6 +383,7 @@ impl App {
             extensions: RefCell::default(),
             records: RefCell::default(),
             popup: RefCell::default(),
+            extensions_started: Cell::new(false),
             downloading: Cell::new(false),
             work: Arc::default(),
             updater: Default::default(),
@@ -362,6 +392,7 @@ impl App {
             downloads_queued: Cell::new(false),
             finishing: RefCell::default(),
             reviewing: Cell::new(false),
+            agents: agent::Agents::new(crate::window::nudge(hwnd, WM_AGENT)),
         });
         app.reload_logins();
         app
@@ -378,6 +409,7 @@ impl App {
         });
         self.start_sleeping();
         self.start_updates();
+        self.start_agents();
         let dir = HSTRING::from(self.store.webview_dir().as_os_str());
         let app = self.clone();
         let handler =
@@ -616,6 +648,16 @@ impl App {
                 UiMsg::DownloadUpdate => self.download_update(),
                 UiMsg::Restart => self.post(Cmd::Restart),
                 UiMsg::Downloads => self.send_downloads(),
+                UiMsg::AllowAgents { on } => self.allow_agents(on),
+                UiMsg::AnswerAgent { id, answer } => self.answer_agent(id, answer),
+                UiMsg::PauseAgents { on } => self.pause_agents(on),
+                UiMsg::StopAgents => self.stop_agents(),
+                UiMsg::ResumeAgents => self.resume_agents(),
+                UiMsg::ShowAgentTab => self.show_agent_tab(),
+                UiMsg::ShareTab { on } => self.share_tab(on),
+                UiMsg::ForgetAgentSite { host } => self.forget_agent_site(&host),
+                UiMsg::CopyAgentSetup { program } => self.copy_agent_setup(&program),
+                UiMsg::AgentsFolder => self.open_agents_folder(),
                 UiMsg::OpenDownload { id } => self.post(Cmd::UseFile(id, FileAction::Open)),
                 UiMsg::ShowDownload { id } => self.post(Cmd::UseFile(id, FileAction::Show)),
                 UiMsg::CancelDownload { id } => self.cancel_download(id),
@@ -667,6 +709,7 @@ impl App {
                     "loading": t.loading.get(),
                     "canBack": t.can_back.get(),
                     "canForward": t.can_forward.get(),
+                    "agent": t.agent.own,
                 })
             })
             .collect();
@@ -684,7 +727,10 @@ impl App {
             let a = attempt.as_ref()?;
             Some(json!({ "site": a.site, "username": a.username, "update": a.offer? }))
         });
-        let store = tab.as_ref().and_then(|t| self.store_offer(&t.url.borrow()));
+        let store = tab
+            .as_ref()
+            .filter(|t| !t.agent.own)
+            .and_then(|t| self.store_offer(&t.url.borrow()));
         let here = tab
             .as_ref()
             .map(|t| self.logins_for(&t.url.borrow()))
@@ -697,6 +743,7 @@ impl App {
             "logins": { "here": here, "offer": offer },
             "store": store,
             "downloading": self.downloading.get(),
+            "agents": self.agent_state(tab.as_ref()),
             "maximized": window::is_maximized(self.hwnd),
             "fullscreen": match self.fullscreen.get() {
                 Fullscreen::Off => json!(false),
@@ -738,15 +785,31 @@ impl App {
     /// Open a tab. `popup` hands the new webview to the page that asked for it,
     /// which keeps `window.opener` working for sign-in flows.
     fn open(self: &Rc<Self>, url: &str, activate: bool, opener: Option<Opener>) {
+        self.open_tab(url, activate, opener, false, |_| {});
+    }
+
+    /// The same, for the user or in the agents' profile. `then` gets the tab,
+    /// or nothing if there is none.
+    fn open_tab(
+        self: &Rc<Self>,
+        url: &str,
+        activate: bool,
+        opener: Option<Opener>,
+        agent: bool,
+        then: impl FnOnce(Option<&Rc<Tab>>) + 'static,
+    ) {
         let Some(env) = self.env.get().cloned() else {
-            return;
+            return then(None);
         };
         let result = self.glass.new_page().and_then(|visual| {
             let (app, url, page) = (self.clone(), url.to_owned(), visual.clone());
-            logins::create_page(&env, self.hwnd, &visual, move |view| {
-                let tab = view.and_then(|v| app.tab_created(v, page.clone(), &url));
-                match tab {
+            let profile = agent.then_some(agent::engine::PROFILE);
+            logins::create_page(&env, self.hwnd, profile, &visual, move |view| {
+                let tab = view.and_then(|v| app.tab_created(v, page.clone(), &url, agent));
+                match &tab {
                     Ok(tab) => {
+                        // Until the engine says so itself, a moment from now.
+                        tab.loading.set(agent && opener.is_none());
                         match &opener {
                             // SAFETY: the deferral keeps the request alive for as
                             // long as the page that made it is open. Afterwards the
@@ -756,7 +819,7 @@ impl App {
                             },
                             _ => tab.view.navigate(&url),
                         }
-                        if tab.id == 1 {
+                        if !app.extensions_started.replace(true) && !agent {
                             app.start_extensions();
                         }
                         if activate {
@@ -782,6 +845,7 @@ impl App {
                         let _ = o.deferral.Complete();
                     }
                 }
+                then(tab.as_ref().ok());
             })
         });
         if let Err(e) = result {
@@ -794,9 +858,10 @@ impl App {
         view: View,
         visual: ContainerVisual,
         url: &str,
+        agent: bool,
     ) -> Result<Rc<Tab>> {
         let id = self.next_id.replace(self.next_id.get() + 1);
-        let tab = self.make_tab(id, view, visual, url)?;
+        let tab = self.make_tab(id, view, visual, url, agent)?;
         // Keep new tabs beside the one that opened them.
         let mut tabs = self.tabs.borrow_mut();
         let at = tabs
@@ -813,6 +878,7 @@ impl App {
         view: View,
         visual: ContainerVisual,
         url: &str,
+        agent: bool,
     ) -> Result<Rc<Tab>> {
         let tab = Rc::new(Tab {
             id,
@@ -835,8 +901,12 @@ impl App {
             edited: Cell::new(false),
             discarded: Cell::new(false),
             reopening: Cell::new(false),
+            agent: agent::TabState::new(agent),
         });
         self.wire(&tab)?;
+        if agent {
+            self.watch_dialogs(&tab)?;
+        }
         self.add_shortcuts(&tab.view)?;
         let (w, h) = window::client_size(self.hwnd);
         tab.view.layout(w, h, self.scale.get());
@@ -846,7 +916,7 @@ impl App {
     fn activate(self: &Rc<Self>, id: u32) {
         let Some(tab) = self.tab(id) else { return };
         if tab.discarded.get() {
-            return self.revive(&tab);
+            return self.revive(&tab, true);
         }
         self.reviving.set(None);
         if let Some(old) = self.active_tab().filter(|o| o.id != id) {
@@ -890,7 +960,7 @@ impl App {
             (tab, next)
         };
         let url = tab.url.borrow().clone();
-        if url != START_URL {
+        if url != START_URL && !tab.agent.own {
             let mut closed = self.closed.borrow_mut();
             closed.push(url);
             if closed.len() > 25 {
@@ -916,6 +986,7 @@ impl App {
     }
 
     pub fn quit(&self) {
+        self.stop_agents();
         self.clear_clipboard();
         self.close_popup(None);
         let mut tabs = std::mem::take(&mut *self.tabs.borrow_mut());
@@ -944,6 +1015,8 @@ impl App {
             let settings = web.Settings()?;
             // Only for page-watch.js; `PageMsg` is all a page can say.
             settings.SetIsWebMessageEnabled(true)?;
+            // F12, for the user. It is the default; the interface turns it off.
+            settings.SetAreDevToolsEnabled(true)?;
             settings.SetAreHostObjectsAllowed(false)?;
             downloads::watch(self, tab)?;
             sleep::watch_sound(tab)?;
@@ -1010,7 +1083,14 @@ impl App {
                 let host = site_host(&url).unwrap_or_default();
                 if is_phishing(&url) && !app.trusted.borrow().contains(&host) {
                     args.SetCancel(true)?;
-                    app.post(Cmd::Phishing(tab.id, url));
+                    if tab.agent.own {
+                        tab.loading.set(false);
+                        tab.agent.note(format!(
+                            "Pluto did not open {host}: it is a known phishing site."
+                        ));
+                    } else {
+                        app.post(Cmd::Phishing(tab.id, url));
+                    }
                     return Ok(());
                 }
                 tab.loading.set(true);
@@ -1068,6 +1148,8 @@ impl App {
                 if flag(|p| args.IsSuccess(p)) {
                     tab.crashed.set(false);
                     app.record_visit(&tab);
+                } else {
+                    tab.agent.load_failed(&args);
                 }
                 app.changed();
                 Ok(())
@@ -1076,8 +1158,9 @@ impl App {
 
             let c = ctx();
             let h = ContentLoadingEventHandler::create(Box::new(move |_, _| {
-                if let Some((_, tab)) = both(&c) {
+                if let Some((app, tab)) = both(&c) {
                     tab.edited.set(false);
+                    app.agent_new_document(&tab);
                 }
                 Ok(())
             }));
@@ -1119,7 +1202,17 @@ impl App {
                         }),
                         args: args.clone(),
                     };
-                    app.open(&text(|p| args.Uri(p)), !background, Some(opener));
+                    // What an agent opens does not take over the screen.
+                    let own = tab.agent.own;
+                    let front = !background && (!own || tab.id == app.active.get());
+                    let opening = agent::Opening::new(tab);
+                    app.open_tab(
+                        &text(|p| args.Uri(p)),
+                        front,
+                        Some(opener),
+                        own,
+                        move |_| drop(opening),
+                    );
                 }
                 Ok(())
             }));
@@ -1223,7 +1316,7 @@ impl App {
 
     fn record_visit(&self, tab: &Tab) {
         let url = tab.url.borrow().clone();
-        if url == START_URL || !url.starts_with("http") {
+        if url == START_URL || !url.starts_with("http") || tab.agent.own {
             return;
         }
         let mut recents = self.recents.borrow_mut();

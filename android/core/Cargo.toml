@@ -1,0 +1,40 @@
+# A workspace of its own, so that building the desktop apps never needs any of this.
+[workspace]
+
+[package]
+name = "pluto-android"
+version = "0.2.0"
+edition = "2021"
+rust-version = "1.82"
+description = "The parts of Pluto that Android shares with Windows and Linux"
+license = "MIT"
+publish = false
+
+[lib]
+name = "pluto"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Same engine version and features as every other Magic Guard target.
+adblock = { version = "=0.13.2", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+jni = { version = "0.21", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+
+[build-dependencies]
+adblock = { version = "=0.13.2", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+serde = { version = "1", features = ["derive"] }
+url = "2"
+
+# The build script compiles the filter lists; unoptimized, that crawls.
+[profile.dev.build-override]
+opt-level = 2
+
+[profile.release.build-override]
+opt-level = 2
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"

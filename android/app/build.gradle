@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.application'
+}
+
+// The Rust half (../core) for real phones and, for x86_64, emulators.
+def ndk = '27.3.13750724'
+def rustOut = layout.buildDirectory.dir('rust')
+def cargo = tasks.register('cargo', Exec) {
+    workingDir = file('../core')
+    inputs.files(fileTree('../core') { exclude 'target' }, fileTree('../../src'), fileTree('../../assets/magic-guard'),
+        file('../../ui/start.html'), fileTree('../../ui/backgrounds'), file('../../linux/guard-plugin/src/kind.rs'))
+    outputs.dir(rustOut)
+    environment 'ANDROID_NDK_HOME', androidComponents.sdkComponents.sdkDirectory.get().dir("ndk/$ndk").asFile
+    commandLine 'cargo', 'ndk', '-t', 'arm64-v8a', '-t', 'x86_64', '-P', '30', '-o', rustOut.get().asFile, 'build', '--release'
+}
+
+android {
+    namespace 'dev.pluto.browser'
+    compileSdk 37
+    ndkVersion ndk
+
+    defaultConfig {
+        applicationId 'dev.pluto.browser'
+        minSdk 30
+        targetSdk 36
+        versionCode 1
+        versionName '0.2.0'
+    }
+
+    sourceSets { main { jniLibs.srcDirs = [rustOut.get().asFile] } }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named('preBuild') { dependsOn cargo }

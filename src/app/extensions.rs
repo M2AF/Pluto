@@ -147,7 +147,7 @@ impl App {
             .tabs
             .borrow()
             .iter()
-            .find(|t| !t.discarded.get())
+            .find(|t| !t.discarded.get() && !t.agent.own)
             .cloned()?;
         let web: ICoreWebView2_13 = tab.view.web.cast().ok()?;
         // SAFETY: COM call on the UI thread.

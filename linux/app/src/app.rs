@@ -3,11 +3,26 @@
 //! Everything runs on GTK's main thread. Signal handlers hold weak references,
 //! and no `RefCell` borrow is held across a GTK or WebKit call that can emit.
 
-use std::cell::{Cell, RefCell};
+#[path = "../../../src/app/agent.rs"]
+mod agent;
+#[path = "agent_ui.rs"]
+mod agent_ui;
+#[path = "downloads.rs"]
+mod downloads;
+#[path = "logins.rs"]
+mod logins;
+#[path = "sleep.rs"]
+mod sleep;
+#[path = "updates.rs"]
+mod updates;
+
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -17,8 +32,10 @@ use crate::address;
 use crate::chrome::{button, label, name_for_readers, row_box, Chrome, STRIP};
 use crate::guard::{is_phishing, site_host};
 use crate::icon::{self, Icon};
+use crate::pages::Pages;
 use crate::stage::{Layer, Stage};
 use crate::store::{remember, Recent, Settings, Store};
+use crate::vault::{LoginInfo, Vault};
 
 const APP_ID: &str = "dev.pluto.Browser";
 const START_SCHEME: &str = "pluto";
@@ -41,6 +58,24 @@ enum GuardStatus {
 struct Tab {
     id: u32,
     view: webkit::WebView,
+    agent: agent::TabState,
+    /// The address of the page that is there, not of one still being asked for.
+    url: RefCell<String>,
+    title: RefCell<String>,
+    loading: Cell<bool>,
+    can_back: Cell<bool>,
+    can_forward: Cell<bool>,
+    hidden_since: Cell<Option<Instant>>,
+    last_sound: Cell<Option<Instant>>,
+    /// Something was typed into the page.
+    edited: Cell<bool>,
+    /// Its page was closed to save memory, and loads again when shown.
+    discarded: Cell<bool>,
+    /// Shares its process with the tab that opened it, or one it opened.
+    related: Cell<bool>,
+    /// The saved logins were already offered on this page.
+    prompted: Cell<bool>,
+    attempt: RefCell<Option<logins::Attempt>>,
     guard: Cell<GuardStatus>,
     /// Addresses blocked on this page. WebKit may ask about one twice.
     blocked: RefCell<HashSet<String>>,
@@ -50,6 +85,10 @@ struct Tab {
 
 impl Tab {
     fn url(&self) -> String {
+        // The view forgets it along with the page.
+        if self.discarded.get() {
+            return self.url.borrow().clone();
+        }
         self.view.uri().map(Into::into).unwrap_or_default()
     }
 
@@ -61,7 +100,24 @@ impl Tab {
     }
 
     fn title(&self) -> String {
-        self.view.title().map(Into::into).unwrap_or_default()
+        self.title.borrow().clone()
+    }
+
+    /// Take over what the view says about itself. While another page is being
+    /// asked for, the view already gives that one's address.
+    fn refresh(&self, arrived: bool) {
+        // It keeps its name in the list.
+        if self.discarded.get() {
+            return;
+        }
+        let view = &self.view;
+        self.title
+            .replace(view.title().map(Into::into).unwrap_or_default());
+        self.can_back.set(view.can_go_back());
+        self.can_forward.set(view.can_go_forward());
+        if arrived || !view.is_loading() {
+            self.url.replace(self.url());
+        }
     }
 }
 
@@ -69,6 +125,9 @@ impl Tab {
 enum Panel {
     Tabs,
     Guard,
+    Keys,
+    Down,
+    Agent,
     Suggest,
 }
 
@@ -89,7 +148,7 @@ enum Choice {
 struct App {
     window: gtk::ApplicationWindow,
     stage: Stage,
-    pages: gtk::Stack,
+    pages: Pages,
     ui: Chrome,
     nub: Rc<Layer>,
     bar: Rc<Layer>,
@@ -98,6 +157,23 @@ struct App {
     guard_layer: Rc<Layer>,
     find_layer: Rc<Layer>,
     toast_layer: Rc<Layer>,
+    keys: logins::Ui,
+    down: downloads::Ui,
+    agent_ui: agent_ui::Ui,
+    update_ui: updates::Ui,
+
+    /// This, for what only has `&self`.
+    me: OnceCell<Weak<App>>,
+    agents: agent::Agents,
+    /// Agents' tabs have cookies and logins of their own.
+    agents_session: OnceCell<webkit::NetworkSession>,
+    agent_timer: RefCell<Option<glib::SourceId>>,
+    vault: Vault,
+    logins: RefCell<Vec<LoginInfo>>,
+    logins_error: RefCell<Option<String>>,
+    verified_at: Cell<Option<Instant>>,
+    downloads: RefCell<Vec<Rc<downloads::Item>>>,
+    updater: updates::Updater,
 
     context: webkit::WebContext,
     session: webkit::NetworkSession,
@@ -120,7 +196,6 @@ struct App {
     hide_turn: Cell<u32>,
     hover_turn: Cell<u32>,
     toast_turn: Cell<u32>,
-    toast_file: RefCell<Option<PathBuf>>,
     choices: RefCell<Vec<Choice>>,
     choice: Cell<Option<usize>>,
     drawn_tabs: RefCell<String>,
@@ -136,6 +211,8 @@ pub fn run() -> glib::ExitCode {
         // A separate profile must not be answered by the running Pluto.
         flags |= gio::ApplicationFlags::NON_UNIQUE;
     }
+    // Before an update can put another program in this one's place.
+    updates::remember_self();
     let application = gtk::Application::new(Some(APP_ID), flags);
     let running: Rc<RefCell<Option<Rc<App>>>> = Rc::default();
     application.connect_command_line(move |application, line| {
@@ -178,10 +255,12 @@ pub fn run() -> glib::ExitCode {
         }
         glib::ExitCode::SUCCESS
     });
-    application.run()
+    let code = application.run();
+    updates::restart_if_asked();
+    code
 }
 
-fn data_dirs() -> (PathBuf, PathBuf) {
+pub fn data_dirs() -> (PathBuf, PathBuf) {
     match std::env::var_os("PLUTO_DATA").map(PathBuf::from) {
         Some(dir) => (dir.clone(), dir.join("cache")),
         None => (
@@ -213,13 +292,36 @@ fn web_context(settings: &Settings) -> webkit::WebContext {
     context.register_uri_scheme(START_SCHEME, |request| {
         let page = glib::Bytes::from_owned(crate::start::page().into_bytes());
         let stream = gio::MemoryInputStream::from_bytes(&page);
-        request.finish(
-            &stream,
-            page.len() as i64,
-            Some("text/html; charset=utf-8"),
-        );
+        request.finish(&stream, page.len() as i64, Some("text/html; charset=utf-8"));
     });
     context
+}
+
+fn network_session(data: &Path, cache: &Path) -> webkit::NetworkSession {
+    let session = webkit::NetworkSession::new(
+        Some(&data.join("web").to_string_lossy()),
+        Some(&cache.to_string_lossy()),
+    );
+    if let Some(cookies) = session.cookie_manager() {
+        cookies.set_persistent_storage(
+            &data.join("cookies.sqlite").to_string_lossy(),
+            webkit::CookiePersistentStorage::Sqlite,
+        );
+    }
+    if let Some(manager) = session.website_data_manager() {
+        manager.set_favicons_enabled(true);
+    }
+    session
+}
+
+/// Without the page cache, going back loads a page anew. With it, the page comes
+/// back as it was left, with the password that was filled in.
+fn web_settings(page_cache: bool) -> webkit::Settings {
+    let settings = webkit::Settings::new();
+    settings.set_enable_developer_extras(true);
+    settings.set_enable_smooth_scrolling(true);
+    settings.set_enable_page_cache(page_cache);
+    settings
 }
 
 fn guard_settings(settings: &Settings) -> glib::Variant {
@@ -229,6 +331,29 @@ fn guard_settings(settings: &Settings) -> glib::Variant {
         .map(String::as_str)
         .collect();
     (settings.magic_guard_enabled, sites).to_variant()
+}
+
+thread_local! {
+    static RUNNING: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
+}
+
+/// Has `run` called on the running app soon, from the main loop. For any thread.
+fn nudge(run: fn(&Rc<App>)) -> impl Fn() + Send + Sync + 'static {
+    let asked = Arc::new(AtomicBool::new(false));
+    move || {
+        if asked.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let asked = asked.clone();
+        glib::idle_add_full(glib::Priority::DEFAULT, move || {
+            // First, so that what comes in from now on is not missed.
+            asked.store(false, Ordering::SeqCst);
+            if let Some(app) = RUNNING.with(|r| r.borrow().upgrade()) {
+                run(&app);
+            }
+            glib::ControlFlow::Break
+        });
+    }
 }
 
 fn after(ms: u64, app: &Rc<App>, run: impl FnOnce(&Rc<App>) + 'static) {
@@ -247,22 +372,8 @@ impl App {
         std::fs::create_dir_all(&cache)?;
         let settings = store.settings();
         let context = web_context(&settings);
-        let session = webkit::NetworkSession::new(
-            Some(&data.join("web").to_string_lossy()),
-            Some(&cache.to_string_lossy()),
-        );
-        if let Some(cookies) = session.cookie_manager() {
-            cookies.set_persistent_storage(
-                &data.join("cookies.sqlite").to_string_lossy(),
-                webkit::CookiePersistentStorage::Sqlite,
-            );
-        }
-        if let Some(manager) = session.website_data_manager() {
-            manager.set_favicons_enabled(true);
-        }
-        let web_settings = webkit::Settings::new();
-        web_settings.set_enable_developer_extras(true);
-        web_settings.set_enable_smooth_scrolling(true);
+        let session = network_session(&data, &cache);
+        let web_settings = web_settings(true);
 
         let css = gtk::CssProvider::new();
         css.load_from_string(include_str!("style.css"));
@@ -274,7 +385,7 @@ impl App {
             );
         }
 
-        let pages = gtk::Stack::new();
+        let pages = Pages::new();
         let stage = Stage::new(&pages);
         let ui = Chrome::new();
         let one = |w: &gtk::Box, r| vec![(w.clone().upcast::<gtk::Widget>(), r)];
@@ -283,6 +394,10 @@ impl App {
         let guard_layer = stage.add_layer(&ui.guard_panel, one(&ui.guard_panel, 16.0), 0.2);
         let find_layer = stage.add_layer(&ui.find_panel, one(&ui.find_panel, 16.0), 0.2);
         let suggest_layer = stage.add_layer(&ui.suggest_panel, one(&ui.suggest_panel, 16.0), 0.2);
+        let keys = logins::Ui::new(&stage);
+        let down = downloads::Ui::new(&stage);
+        let update_ui = updates::Ui::new(&stage, &ui.tabs_panel);
+        let agent_ui = agent_ui::Ui::new(&stage, &ui.tabs_panel);
         let islands = ui.islands.iter().map(|i| (i.clone(), 13.0)).collect();
         let bar = stage.add_layer(&ui.bar, islands, 0.25);
         let toast_layer = stage.add_layer(&ui.toast, one(&ui.toast, 14.0), 0.2);
@@ -316,6 +431,20 @@ impl App {
             guard_layer,
             find_layer,
             toast_layer,
+            keys,
+            down,
+            agent_ui,
+            update_ui,
+            me: OnceCell::new(),
+            agents: agent::Agents::new(nudge(|app| app.agent_events())),
+            agents_session: OnceCell::new(),
+            agent_timer: RefCell::default(),
+            vault: Vault::new(data.clone()),
+            logins: RefCell::default(),
+            logins_error: RefCell::default(),
+            verified_at: Cell::new(None),
+            downloads: RefCell::default(),
+            updater: updates::Updater::default(),
             context,
             session,
             web_settings,
@@ -335,7 +464,6 @@ impl App {
             hide_turn: Cell::new(0),
             hover_turn: Cell::new(0),
             toast_turn: Cell::new(0),
-            toast_file: RefCell::default(),
             choices: RefCell::default(),
             choice: Cell::new(None),
             drawn_tabs: RefCell::default(),
@@ -348,17 +476,89 @@ impl App {
         app.wire_pointer();
         app.wire_keys();
         app.wire_window();
-        app.wire_downloads();
+        app.watch_downloads(&app.session);
+        app.wire_logins();
+        app.wire_downloads_panel();
+        app.wire_agents();
+        app.wire_updates();
+        let me = Rc::downgrade(&app);
+        RUNNING.with(|r| r.replace(me.clone()));
+        let _ = app.me.set(me);
         Ok(app)
     }
 
+    fn weak(&self) -> Weak<App> {
+        self.me.get().cloned().unwrap_or_default()
+    }
+
+    /// The session agents browse in: nothing the user is signed in to.
+    fn agents_session(self: &Rc<Self>) -> &webkit::NetworkSession {
+        self.agents_session.get_or_init(|| {
+            let (data, cache) = data_dirs();
+            let session = network_session(&data.join("agents"), &cache.join("agents"));
+            session.set_persistent_credential_storage_enabled(false);
+            self.watch_downloads(&session);
+            session
+        })
+    }
+
+    /// Tell the user something that went wrong.
+    fn say(&self, title: &str, text: &str) {
+        gtk::AlertDialog::builder()
+            .modal(true)
+            .message(title)
+            .detail(text.trim())
+            .buttons(["OK"])
+            .build()
+            .show(Some(&self.window));
+    }
+
+    /// Ask before `then`. The safe answer is the one that is ready to be given.
+    fn ask(
+        self: &Rc<Self>,
+        title: &str,
+        text: &str,
+        yes: &str,
+        then: impl FnOnce(&Rc<App>) + 'static,
+    ) {
+        let app = Rc::downgrade(self);
+        gtk::AlertDialog::builder()
+            .modal(true)
+            .message(title)
+            .detail(text)
+            .buttons(["Cancel", yes])
+            .cancel_button(0)
+            .default_button(0)
+            .build()
+            .choose(Some(&self.window), gio::Cancellable::NONE, move |answer| {
+                if let (Ok(1), Some(app)) = (answer, app.upgrade()) {
+                    then(&app);
+                }
+            });
+    }
+
+    fn open_path(&self, path: &Path) {
+        let shown = path.display().to_string();
+        let app = self.weak();
+        gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            move |result| {
+                let dismissed = |e: &glib::Error| e.matches(gtk::DialogError::Dismissed);
+                if let (Some(app), Err(e)) = (app.upgrade(), result) {
+                    if !dismissed(&e) {
+                        app.say(
+                            "It could not be opened",
+                            &format!("{shown}\n\n{}", e.message()),
+                        );
+                    }
+                }
+            },
+        );
+    }
+
     fn start(self: &Rc<Self>, urls: &[&String]) {
-        if urls.is_empty() {
-            self.open(START_URL, true);
-        }
-        for url in urls {
-            self.open(url, true);
-        }
+        self.open_first(urls);
         self.stage.set_open(&self.nub, true);
         self.apply_bar();
         // On a screen no larger than the window, part of it would end up out of reach.
@@ -372,6 +572,11 @@ impl App {
             self.window.maximize();
         }
         self.window.present();
+        self.start_agents();
+        self.start_sleeping();
+        self.start_updates();
+        // Once the window is up: the keyring may take a moment to answer.
+        after(300, self, |app| app.reload_logins());
     }
 
     fn on(self: &Rc<Self>, button: &gtk::Button, run: impl Fn(&Rc<App>) + 'static) {
@@ -402,6 +607,9 @@ impl App {
         self.on(&ui.close, |a| a.window.close());
         self.on(&ui.tabs, |a| a.click_panel(Panel::Tabs));
         self.on(&ui.guard, |a| a.click_panel(Panel::Guard));
+        self.on(&ui.keys, |a| a.click_panel(Panel::Keys));
+        self.on(&ui.down, |a| a.click_panel(Panel::Down));
+        self.on(&ui.agent, |a| a.click_panel(Panel::Agent));
         self.on(&ui.guard_reload, |a| {
             a.ui.guard_reload.set_visible(false);
             a.on_view(|v| v.reload());
@@ -410,17 +618,6 @@ impl App {
             a.recents.borrow_mut().clear();
             a.store.save_recents(&[]);
             a.suggest();
-        });
-        self.on(&ui.toast_show, |a| {
-            let file = a.toast_file.borrow().clone();
-            if let Some(file) = file {
-                gtk::FileLauncher::new(Some(&gio::File::for_path(file))).open_containing_folder(
-                    Some(&a.window),
-                    gio::Cancellable::NONE,
-                    |_| (),
-                );
-            }
-            a.stage.set_open(&a.toast_layer, false);
         });
         self.on_switch(&ui.guard_site, |a, on| {
             let host = a.active_tab().and_then(|t| site_host(&t.url()));
@@ -455,7 +652,7 @@ impl App {
         });
     }
 
-    fn guard_changed(self: &Rc<Self>) {
+    fn guard_changed(&self) {
         let settings = self.settings.borrow();
         self.store.save_settings(&settings);
         let packed = guard_settings(&settings);
@@ -501,6 +698,7 @@ impl App {
             self.stage.set_open(&self.bar, true);
             self.stage.set_open(&self.nub, false);
         }
+        self.draw_cards();
     }
 
     fn hide_soon(self: &Rc<Self>, delay: u64) {
@@ -516,6 +714,7 @@ impl App {
     fn hide_now(&self) {
         self.stage.set_open(&self.bar, false);
         self.stage.set_open(&self.nub, !self.page_fullscreen.get());
+        self.draw_cards();
     }
 
     fn click_panel(self: &Rc<Self>, panel: Panel) {
@@ -525,21 +724,41 @@ impl App {
     }
 
     fn set_panel(self: &Rc<Self>, panel: Option<Panel>) {
-        if self.panel.replace(panel) == panel {
+        let old = self.panel.replace(panel);
+        if old == panel {
             return;
+        }
+        if old == Some(Panel::Keys) {
+            self.leave_keys();
         }
         if panel.is_some() {
             self.reveal();
-            self.place_panels();
         }
         for (name, layer) in [
             (Panel::Tabs, &self.tabs_layer),
             (Panel::Guard, &self.guard_layer),
+            (Panel::Keys, &self.keys.layer),
+            (Panel::Down, &self.down.layer),
+            (Panel::Agent, &self.agent_ui.layer),
             (Panel::Suggest, &self.suggest_layer),
         ] {
             self.stage.set_open(layer, panel == Some(name));
         }
-        for (name, button) in [(Panel::Tabs, &self.ui.tabs), (Panel::Guard, &self.ui.guard)] {
+        if panel.is_some() {
+            self.place_panels();
+            // A bar that was hidden has its places only after the next frame.
+            let (weak, drawn) = (Rc::downgrade(self), Cell::new(false));
+            self.stage.add_tick_callback(move |_, _| {
+                if !drawn.replace(true) {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Some(app) = weak.upgrade() {
+                    app.place_panels();
+                }
+                glib::ControlFlow::Break
+            });
+        }
+        for (name, button) in self.openers() {
             let open = panel == Some(name);
             if open {
                 button.add_css_class("open");
@@ -548,22 +767,58 @@ impl App {
             }
             button.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
         }
-        if panel.is_none() {
-            self.hide_soon(HIDE_AFTER);
+        match panel {
+            Some(Panel::Tabs) => self.check_default(),
+            Some(Panel::Keys) => self.open_keys(),
+            Some(Panel::Down) => self.seen_downloads(),
+            None => self.hide_soon(HIDE_AFTER),
+            _ => {}
+        }
+        self.draw_cards();
+    }
+
+    fn openers(&self) -> [(Panel, &gtk::Button); 5] {
+        [
+            (Panel::Tabs, &self.ui.tabs),
+            (Panel::Guard, &self.ui.guard),
+            (Panel::Keys, &self.ui.keys),
+            (Panel::Down, &self.ui.down),
+            (Panel::Agent, &self.ui.agent),
+        ]
+    }
+
+    fn panel_widget(&self, panel: Panel) -> &gtk::Box {
+        match panel {
+            Panel::Tabs => &self.ui.tabs_panel,
+            Panel::Guard => &self.ui.guard_panel,
+            Panel::Keys => &self.keys.panel,
+            Panel::Down => &self.down.panel,
+            Panel::Agent => &self.agent_ui.panel,
+            Panel::Suggest => &self.ui.suggest_panel,
         }
     }
 
     fn place_panels(&self) {
         if let Some(a) = self.ui.address.compute_bounds(&self.stage) {
-            self.ui.suggest_panel.set_margin_start(a.x() as i32);
+            self.ui
+                .suggest_panel
+                .set_margin_start((a.x() as i32).max(0));
             self.ui.suggest_panel.set_width_request(a.width() as i32);
         }
-        if let Some(g) = self.ui.guard.compute_bounds(&self.stage) {
-            let right = (g.x() + g.width()) as i32 + 4;
-            let most = (self.stage.width() - 306).max(10);
-            self.ui
-                .guard_panel
-                .set_margin_start((right - 296).clamp(10, most));
+        for (panel, opener) in self.openers() {
+            let widget = self.panel_widget(panel);
+            if let Some(o) = opener.compute_bounds(&self.stage) {
+                let natural = widget.measure(gtk::Orientation::Horizontal, -1).1;
+                // Nothing while it is hidden.
+                let width = (natural - widget.margin_start()).max(widget.width_request());
+                let most = (self.stage.width() - width - 10).max(10);
+                // Tabs opens rightwards from its island, the others leftwards.
+                let start = match panel {
+                    Panel::Tabs => o.x() as i32 - 4,
+                    _ => (o.x() + o.width()) as i32 + 4 - width,
+                };
+                widget.set_margin_start(start.clamp(10, most));
+            }
         }
     }
 
@@ -576,12 +831,7 @@ impl App {
 
     fn pointer(self: &Rc<Self>, at: Option<(f32, f32)>) {
         let shown = self.bar.is_open();
-        let panel_widget = match self.panel.get() {
-            Some(Panel::Tabs) => Some(&self.ui.tabs_panel),
-            Some(Panel::Guard) => Some(&self.ui.guard_panel),
-            Some(Panel::Suggest) => Some(&self.ui.suggest_panel),
-            None => None,
-        };
+        let panel_widget = self.panel.get().map(|p| self.panel_widget(p));
         // A dropdown reaches up to its island so the pointer can cross the gap.
         let in_panel =
             at.is_some_and(|(x, y)| panel_widget.is_some_and(|p| self.over(p, x, y, 10.0)));
@@ -596,12 +846,18 @@ impl App {
         }
 
         let hover = match at {
-            Some((x, y)) if shown && self.over(&self.ui.tabs, x, y, 0.0) => {
-                Hover::Opener(Panel::Tabs)
-            }
-            Some((x, y)) if shown && self.over(&self.ui.guard, x, y, 0.0) => {
-                Hover::Opener(Panel::Guard)
-            }
+            Some((x, y)) if shown => self
+                .openers()
+                .into_iter()
+                .find(|(_, button)| self.over(*button, x, y, 0.0))
+                .map_or(
+                    if in_panel {
+                        Hover::Inside
+                    } else {
+                        Hover::Nothing
+                    },
+                    |(panel, _)| Hover::Opener(panel),
+                ),
             _ if in_panel => Hover::Inside,
             _ => Hover::Nothing,
         };
@@ -612,17 +868,22 @@ impl App {
         self.hover_turn.set(turn);
         let open = self.panel.get();
         match hover {
-            Hover::Opener(panel) if !self.editing.get() && open != Some(panel) => {
+            Hover::Opener(panel)
+                if !self.editing.get() && open != Some(panel) && !self.keys_busy() =>
+            {
                 let delay = if open.is_some() { 0 } else { PANEL_OPENS_AFTER };
                 after(delay, self, move |app| {
-                    if app.hover_turn.get() == turn && !app.editing.get() {
+                    if app.hover_turn.get() == turn && !app.editing.get() && !app.keys_busy() {
                         app.set_panel(Some(panel));
                     }
                 });
             }
             Hover::Nothing if open.is_some() && open != Some(Panel::Suggest) => {
                 after(PANEL_CLOSES_AFTER, self, move |app| {
-                    if app.hover_turn.get() == turn && app.panel.get() != Some(Panel::Suggest) {
+                    if app.hover_turn.get() == turn
+                        && app.panel.get() != Some(Panel::Suggest)
+                        && !app.keys_busy()
+                    {
                         app.set_panel(None);
                     }
                 });
@@ -849,7 +1110,7 @@ impl App {
         if !q.is_empty() {
             for tab in self.tabs.borrow().iter() {
                 let (title, url) = (tab.title(), tab.shown_url());
-                let other = tab.id != self.active.get() && !url.is_empty();
+                let other = tab.id != self.active.get() && !url.is_empty() && !tab.agent.own;
                 if rows.len() < 3 && other && hit(&title, &url) {
                     let icon = tab.view.favicon();
                     rows.push((Choice::Tab(tab.id), title, "Switch to tab".into(), icon));
@@ -1096,28 +1357,55 @@ impl App {
     }
 
     fn open(self: &Rc<Self>, url: &str, activate: bool) -> Rc<Tab> {
+        self.open_as(url, activate, false)
+    }
+
+    /// The same, for the user or, with `own`, for an agent.
+    fn open_as(self: &Rc<Self>, url: &str, activate: bool, own: bool) -> Rc<Tab> {
+        let session = if own {
+            self.agents_session()
+        } else {
+            &self.session
+        };
         let view = webkit::WebView::builder()
             .web_context(&self.context)
-            .network_session(&self.session)
+            .network_session(session)
             .settings(&self.web_settings)
+            .user_content_manager(&logins::watched_content())
             .build();
-        let tab = self.add_tab(view, activate);
+        let tab = self.add_tab(view, activate, own);
         tab.view.load_uri(url);
         tab
     }
 
-    fn add_tab(self: &Rc<Self>, view: webkit::WebView, activate: bool) -> Rc<Tab> {
+    fn add_tab(self: &Rc<Self>, view: webkit::WebView, activate: bool, own: bool) -> Rc<Tab> {
+        if own {
+            view.set_settings(&web_settings(false));
+        }
         let id = self.next_id.replace(self.next_id.get() + 1);
         let tab = Rc::new(Tab {
             id,
             view,
+            agent: agent::TabState::new(own),
+            url: RefCell::default(),
+            title: RefCell::default(),
+            loading: Cell::new(false),
+            can_back: Cell::new(false),
+            can_forward: Cell::new(false),
+            hidden_since: Cell::new(Some(Instant::now())),
+            last_sound: Cell::new(None),
+            edited: Cell::new(false),
+            discarded: Cell::new(false),
+            related: Cell::new(false),
+            prompted: Cell::new(false),
+            attempt: RefCell::default(),
             guard: Cell::new(GuardStatus::Loading),
             blocked: RefCell::default(),
             blocked_tab: Cell::new(0),
             crashed: Cell::new(false),
         });
         self.wire(&tab);
-        self.pages.add_child(&tab.view);
+        self.pages.add(&tab.view);
         {
             // Keep new tabs beside the one that opened them.
             let mut tabs = self.tabs.borrow_mut();
@@ -1137,11 +1425,19 @@ impl App {
     fn activate(self: &Rc<Self>, id: u32) {
         let Some(tab) = self.tab(id) else { return };
         self.stop_editing();
-        if self.active.replace(id) != id {
+        let old = self.active.replace(id);
+        if old != id {
             self.close_find();
             self.ui.guard_reload.set_visible(false);
+            if let Some(old) = self.tab(old) {
+                old.hidden_since.set(Some(Instant::now()));
+            }
         }
-        self.pages.set_visible_child(&tab.view);
+        tab.hidden_since.set(None);
+        self.pages.show(&tab.view);
+        if tab.discarded.get() {
+            self.revive(&tab, true);
+        }
         self.focus_page();
         self.changed();
     }
@@ -1164,7 +1460,7 @@ impl App {
             (tab, next)
         };
         let url = tab.shown_url();
-        if !url.is_empty() {
+        if !url.is_empty() && !tab.agent.own {
             let mut closed = self.closed.borrow_mut();
             closed.push(url);
             if closed.len() > 25 {
@@ -1194,6 +1490,8 @@ impl App {
                 return false;
             };
             match message.name().as_deref() {
+                // The page process a sleeping tab had is gone.
+                _ if tab.discarded.get() => {}
                 Some("guard-ready") => tab.guard.set(if value.get() == Some(true) {
                     GuardStatus::Ready
                 } else {
@@ -1218,8 +1516,15 @@ impl App {
             let Some((app, tab)) = both(&c) else { return };
             match event {
                 // Not on `Started`: a link that turns into a download starts too.
-                webkit::LoadEvent::Committed => tab.blocked.borrow_mut().clear(),
+                webkit::LoadEvent::Committed => {
+                    tab.blocked.borrow_mut().clear();
+                    tab.edited.set(false);
+                    tab.prompted.set(false);
+                    tab.refresh(true);
+                    app.agent_new_document(&tab);
+                }
                 webkit::LoadEvent::Finished => {
+                    tab.refresh(false);
                     if tab.guard.get() == GuardStatus::Loading {
                         // The plugin reports before any page loads, so it is missing.
                         tab.guard.set(GuardStatus::Degraded);
@@ -1241,7 +1546,7 @@ impl App {
 
         let c = ctx();
         view.connect_create(move |view, action| {
-            let (app, _) = both(&c)?;
+            let (app, opener) = both(&c)?;
             // Popup blocker: only a click or key press may open a tab.
             if !action.is_user_gesture() {
                 return None;
@@ -1254,8 +1559,15 @@ impl App {
             let popup = webkit::WebView::builder()
                 .related_view(view)
                 .settings(&app.web_settings)
+                .user_content_manager(&logins::watched_content())
                 .build();
-            let tab = app.add_tab(popup, !background);
+            // What an agent opens does not take over the screen.
+            let own = opener.agent.own;
+            let front = !background && (!own || opener.id == app.active.get());
+            let tab = app.add_tab(popup, front, own);
+            tab.loading.set(true);
+            opener.related.set(true);
+            tab.related.set(true);
             Some(tab.view.clone().upcast())
         });
 
@@ -1269,13 +1581,13 @@ impl App {
 
         let c = ctx();
         view.connect_web_process_terminated(move |view, _| {
-            if let Some((app, tab)) = both(&c) {
+            if let Some((app, tab)) = both(&c).filter(|(_, t)| !t.discarded.get()) {
                 // Reload once; a page that crashes again stays down.
                 tab.guard.set(GuardStatus::Loading);
                 if !tab.crashed.replace(true) {
                     view.reload();
                 } else {
-                    app.toast("This page keeps crashing. Reload to try again.", None);
+                    app.toast("This page keeps crashing. Reload to try again.");
                 }
                 app.changed();
             }
@@ -1302,10 +1614,50 @@ impl App {
             false
         });
 
+        let c = ctx();
+        view.connect_load_failed(move |_, _, _, error| {
+            if let Some((_, tab)) = both(&c) {
+                tab.agent.load_failed(error);
+            }
+            false
+        });
+        let c = ctx();
+        view.connect_is_loading_notify(move |view| {
+            if let Some((app, tab)) = both(&c) {
+                tab.loading.set(view.is_loading());
+                tab.refresh(false);
+                app.changed();
+            }
+        });
+        let c = ctx();
+        view.connect_script_dialog(move |_, dialog| {
+            both(&c).is_some_and(|(app, tab)| app.page_asks(&tab, dialog))
+        });
+        let c = ctx();
+        view.connect_run_file_chooser(move |_, request| {
+            both(&c).is_some_and(|(_, tab)| tab.agent.file_picker(request))
+        });
+        let c = ctx();
+        view.connect_is_playing_audio_notify(move |_| {
+            if let Some((_, tab)) = both(&c) {
+                tab.last_sound.set(Some(Instant::now()));
+            }
+        });
+        if let Some(content) = view.user_content_manager() {
+            agent::engine::keep_world(&content);
+            let c = ctx();
+            logins::on_message(&content, move |message| {
+                if let Some((app, tab)) = both(&c) {
+                    app.page_message(&tab, message);
+                }
+            });
+        }
+
         let changed = {
-            let app = Rc::downgrade(self);
+            let c = ctx();
             move |_: &webkit::WebView| {
-                if let Some(app) = app.upgrade() {
+                if let Some((app, tab)) = both(&c).filter(|(_, t)| !t.discarded.get()) {
+                    tab.refresh(false);
                     app.changed();
                 }
             }
@@ -1313,6 +1665,7 @@ impl App {
         let c = ctx();
         view.connect_title_notify(move |view| {
             if let Some((app, tab)) = both(&c) {
+                tab.refresh(false);
                 // A quick page can finish loading before its title arrives.
                 if !view.is_loading() {
                     app.record_visit(&tab);
@@ -1379,6 +1732,13 @@ impl App {
         let host = site_host(&url).unwrap_or_default();
         if is_phishing(&url) && !self.trusted.borrow().contains(&host) {
             decision.ignore();
+            if tab.agent.own {
+                tab.loading.set(false);
+                tab.agent.note(format!(
+                    "Pluto did not open {host}: it is a known phishing site."
+                ));
+                return true;
+            }
             self.warn_phishing(tab.id, url.into(), host);
             return true;
         }
@@ -1389,7 +1749,7 @@ impl App {
             && (action.mouse_button() == 2 || ctrl)
         {
             decision.ignore();
-            self.open(&url, false);
+            self.open_as(&url, false, tab.agent.own);
             return true;
         }
         false
@@ -1418,7 +1778,7 @@ impl App {
 
     fn record_visit(&self, tab: &Tab) {
         let url = tab.url();
-        if !url.starts_with("http") {
+        if !url.starts_with("http") || tab.agent.own || tab.discarded.get() {
             return;
         }
         tab.crashed.set(false);
@@ -1427,50 +1787,10 @@ impl App {
         self.store.save_recents(&recents);
     }
 
-    // ── Downloads ───────────────────────────────────────────────────────
+    // ── Notices ─────────────────────────────────────────────────────────
 
-    fn wire_downloads(self: &Rc<Self>) {
-        let app = Rc::downgrade(self);
-        self.session.connect_download_started(move |_, download| {
-            download.connect_decide_destination(|download, suggested| {
-                let dir = glib::user_special_dir(glib::UserDirectory::Downloads)
-                    .unwrap_or_else(|| glib::home_dir().join("Downloads"));
-                if let Err(e) = std::fs::create_dir_all(&dir) {
-                    eprintln!("[downloads] {}: {e}", dir.display());
-                    return false;
-                }
-                download.set_destination(&free_path(&dir, suggested).to_string_lossy());
-                true
-            });
-            let failed = Rc::new(Cell::new(false));
-            let (weak, flag) = (app.clone(), failed.clone());
-            download.connect_failed(move |_, error| {
-                flag.set(true);
-                if let Some(app) = weak.upgrade() {
-                    app.toast(&format!("Download failed: {}", error.message()), None);
-                }
-            });
-            let weak = app.clone();
-            download.connect_finished(move |download| {
-                let Some(app) = weak.upgrade().filter(|_| !failed.get()) else {
-                    return;
-                };
-                if let Some(path) = download.destination().map(PathBuf::from) {
-                    let name = path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned();
-                    app.toast(&format!("Downloaded {name}"), Some(path));
-                }
-            });
-        });
-    }
-
-    fn toast(self: &Rc<Self>, text: &str, file: Option<PathBuf>) {
+    fn toast(self: &Rc<Self>, text: &str) {
         self.ui.toast_text.set_label(text);
-        self.ui.toast_show.set_visible(file.is_some());
-        self.toast_file.replace(file);
         self.stage.set_open(&self.toast_layer, true);
         let turn = self.toast_turn.get() + 1;
         self.toast_turn.set(turn);
@@ -1484,9 +1804,12 @@ impl App {
     // ── Drawing ─────────────────────────────────────────────────────────
 
     /// Redraw the islands once, however many things changed.
-    fn changed(self: &Rc<Self>) {
+    fn changed(&self) {
+        let Some(me) = self.weak().upgrade() else {
+            return;
+        };
         if !self.queued.replace(true) {
-            after(16, self, |app| {
+            after(16, &me, |app| {
                 app.queued.set(false);
                 app.draw();
             });
@@ -1557,6 +1880,8 @@ impl App {
 
         self.draw_guard(&tab);
         self.draw_tabs();
+        self.draw_keys(&tab);
+        self.draw_agents(&tab);
         self.drawing.set(false);
     }
 
@@ -1605,8 +1930,14 @@ impl App {
         let mut key = self.active.get().to_string();
         for t in &tabs {
             let icon = t.view.favicon().map_or(0, |f| f.as_ptr() as usize);
+            let own = t.agent.own;
             let loading = t.view.is_loading();
-            key += &format!("\n{}|{}|{}|{icon}|{loading}", t.id, t.url(), t.title());
+            key += &format!(
+                "\n{}|{}|{}|{icon}|{loading}|{own}",
+                t.id,
+                t.url(),
+                t.title()
+            );
         }
         if *self.drawn_tabs.borrow() == key {
             return;
@@ -1641,7 +1972,12 @@ impl App {
                 row.add_css_class("active");
             }
             let id = tab.id;
-            let pick = pick_button(image, &title, &host);
+            let note = if tab.agent.own {
+                format!("{host} · agent")
+            } else {
+                host
+            };
+            let pick = pick_button(image, &title, &note);
             self.on(&pick, move |a| a.activate(id));
             let (x, _) = button(icon::CLOSE, &format!("Close {title}"), "");
             x.add_css_class("x");
@@ -1685,40 +2021,4 @@ fn pick_button(image: gtk::Widget, title: &str, note: &str) -> gtk::Button {
         .css_classes(["pick"])
         .hexpand(true)
         .build()
-}
-
-/// `name` in `dir`, numbered if taken. The name comes from the site, so only
-/// its last component is used.
-fn free_path(dir: &std::path::Path, name: &str) -> PathBuf {
-    let name = std::path::Path::new(name)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "download".into());
-    let (stem, ext) = match name.rsplit_once('.') {
-        Some((stem, ext)) if !stem.is_empty() => (stem.to_owned(), format!(".{ext}")),
-        _ => (name.clone(), String::new()),
-    };
-    let mut path = dir.join(&name);
-    let mut n = 1;
-    while path.exists() {
-        path = dir.join(format!("{stem} ({n}){ext}"));
-        n += 1;
-    }
-    path
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn downloads_stay_in_their_folder_and_never_overwrite() {
-        let dir = std::env::temp_dir().join(format!("pluto-dl-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(free_path(&dir, "../../etc/passwd"), dir.join("passwd"));
-        assert_eq!(free_path(&dir, ".."), dir.join("download"));
-        std::fs::write(dir.join("a.tar"), b"").unwrap();
-        assert_eq!(free_path(&dir, "a.tar"), dir.join("a (1).tar"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
 }
