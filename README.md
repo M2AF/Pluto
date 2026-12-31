@@ -17,6 +17,9 @@ which Windows 11 already has. The file is not signed, so Windows may warn before
 the first start.
 
 On Ubuntu, install the `.deb` that [Linux](#linux) describes how to build.
+On Fedora and Bazzite, install the RPM that `bash linux/package-rpm.sh` makes (Bazzite:
+`rpm-ostree install ./pluto-<version>-1.x86_64.rpm`, then restart). A newer one is
+installed by hand.
 
 Good to know: text typed into the address island that is not an address is sent to
 ChainLens search (`chainlensnft.info`). Any other engine can be set; see

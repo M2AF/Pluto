@@ -24,6 +24,8 @@ const FIRST_CHECK_MS: u64 = 10_000;
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 const DESKTOP_FILE: &str = "dev.pluto.Browser.desktop";
 const INSTALLED: &str = "/usr/bin/pluto";
+/// Installs the update. Fedora and Bazzite have none, so there it is by hand.
+const APT: &str = "/usr/bin/apt-get";
 
 #[derive(Clone, Default)]
 enum Step {
@@ -229,7 +231,8 @@ pub fn restart_if_asked() {
 /// The package system only takes care of the program it installed.
 fn updatable() -> bool {
     let test = cfg!(debug_assertions) && std::env::var_os("PLUTO_UPDATE_SERVER").is_some();
-    test || PROGRAM.get().is_some_and(|p| p.as_os_str() == INSTALLED)
+    let packaged = PROGRAM.get().is_some_and(|p| p.as_os_str() == INSTALLED);
+    test || packaged && std::path::Path::new(APT).exists()
 }
 
 /// Pluto as the desktop knows it, if it is installed.
@@ -308,7 +311,7 @@ impl App {
             app.set_stage(match result {
                 Ok(Some(_)) if !updatable() => Step::Failed(
                     None,
-                    format!("A newer Pluto is out. This one was not installed as a package, so get it by hand: {BY_HAND}"),
+                    format!("A newer Pluto is out. This one cannot update itself, so get it by hand: {BY_HAND}"),
                 ),
                 Ok(Some(release)) => Step::Available(release),
                 Ok(None) if asked => Step::Latest,

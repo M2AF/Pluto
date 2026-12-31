@@ -283,7 +283,7 @@ def group_window():
         end = app.geometry()
         return int(end["X"]) - sx, int(end["Y"]) - sy
 
-    moved = drag(755)
+    moved = drag(771)
     assert moved[0] > 30 and moved[1] > 25, moved
     ok("dragging a gap in the strip moves the window")
     for x in (220, 30):  # the Tabs button, then Back, which is disabled
@@ -295,7 +295,7 @@ def group_window():
     gx, gy = int(g["X"]), int(g["Y"])
     mouse(gx + 450, gy + 300, 0.2)
     mouse(gx + 450, gy + 2, 0.6)
-    mouse(gx + 755, gy + 30, 0.2)
+    mouse(gx + 771, gy + 30, 0.2)
     sh("xdotool", "click", "--repeat", "2", "--delay", "80", "1")
     until("maximized", lambda: int(app.geometry()["WIDTH"]) >= W - 2)
     ok("double-clicking a gap maximizes")
